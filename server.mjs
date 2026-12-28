@@ -74,15 +74,14 @@ export function createRagServer({upstream='http://127.0.0.1:11434',timeoutMs=120
   let active=0;
   const server=createServer(async(req,res)=>{
     const host=req.headers.host||'', port=server.address()?.port;
-    if(![('127.0.0.1:'+port),('localhost:'+port)].includes(host.toLowerCase())||
-      (req.headers.origin&&req.headers.origin!=='http://'+host)||
-      (req.headers['sec-fetch-site']&&!['same-origin','none'].includes(req.headers['sec-fetch-site']))){
+    if(![('127.0.0.1:'+port),('localhost:'+port)].includes(host.toLowerCase())){
       json(res,403,{error:'Local same-origin requests only'});return;
     }
     let url;try{url=new URL(req.url,'http://'+host);}catch{json(res,400,{error:'Invalid request URL'});return;}
     if(url.origin!=='http://'+host||url.search){json(res,400,{error:'Unexpected URL'});return;}
     const path=url.pathname;
     if(path.startsWith('/api/')){
+      if((req.headers.origin&&req.headers.origin!=='http://'+host)||(req.headers['sec-fetch-site']&&!['same-origin','none'].includes(req.headers['sec-fetch-site']))){json(res,403,{error:'Local same-origin requests only'});return;}
       if(path==='/api/health'&&req.method==='GET'){json(res,200,{status:'ok'});return;}
       if(!['/api/ollama/tags','/api/ollama/chat','/api/ollama/embed'].includes(path)){json(res,404,{error:'Unsupported API route'});return;}
       if(path==='/api/ollama/tags'&&req.method!=='GET'||path!=='/api/ollama/tags'&&req.method!=='POST'){json(res,405,{error:'Method not allowed'});return;}

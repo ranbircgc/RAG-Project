@@ -72,3 +72,10 @@ test('optional cross-document graph expansion follows shared identifiers, not fa
 });
 
 test('valid structured citations without inline markers get an explicit checked source list',()=>{const value=validateAnswer(JSON.stringify({answer:'17 cycles',citations:[{id:1,quote:'requires 17 cycles'}],insufficient:false}),hits);assert.match(value.answer,/Sources: \[1\]/);});
+
+test('currency symbols cannot be invented for bare source numbers',()=>{
+ const evidence=[{...fixtures[1],citation:1,text:'The project budget is 55000.'}];
+ const v={answer:'The budget is $55,000 [1]',citations:[{id:1,quote:'project budget is 55000'}],insufficient:false};
+ assert.throws(()=>validateAnswer(JSON.stringify(v),evidence),/unsupported currency/);
+ assert.doesNotThrow(()=>validateAnswer(JSON.stringify({...v,answer:'The budget is 55,000 [1]'}),evidence));
+});

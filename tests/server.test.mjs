@@ -71,3 +71,8 @@ test('oversized body, wrong content type and unsupported file route rejected',as
  assert.equal((await post('/api/ollama/chat',{...payload,question:'x'.repeat(140000)})).status,413);
  assert.equal((await fetch(base+'/api/ollama/chat',{method:'POST',headers:{'x-rag-request':'1','content-type':'text/plain'},body:'bad'})).status,415);
 });
+
+test('cross-site top-level navigation can load the public UI, but API calls remain blocked',async()=>{
+ assert.equal((await fetch(base+'/',{headers:{'sec-fetch-site':'cross-site','sec-fetch-mode':'navigate','sec-fetch-dest':'document'}})).status,200);
+ assert.equal((await fetch(base+'/api/ollama/tags',{headers:{'sec-fetch-site':'cross-site'}})).status,403);
+});
