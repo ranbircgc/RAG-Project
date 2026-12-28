@@ -36,6 +36,8 @@ The release prioritizes reliable retrieval, evidence traceability and data bound
 
 Unit/HTTP tests cover retrieval, Unicode, chunking, cross-document link expansion, malformed model output, source citation integrity, allowed API routes and cloud consent. Actual browser tests upload synthetic PDF, DOCX and text, validate page/quote inspecting, source filters, mobile controls, export, semantic cache and cancellation using a mock Ollama endpoint. Real model behavior varies, and available model/prompt choices should be tested on your own corpus.
 
+Mac M3 / Chrome / Ollama 0.32.8 smoke test verified the official [all-minilm:22m](https://ollama.com/library/all-minilm:22m) (46 MB Apache-2.0 model, 384-dimensional embeddings): a paraphrased query about compensation for business trip spending retrieved the intended fictional expense-policy passage at cosine 0.530 versus an irrelevant refrigerator passage at −0.029. The installed qwen3:8b model answered a synthetic PDF question correctly (17 cycles), with page 2 and its verbatim quote verified. It initially emitted the exact structured quote without an inline number, so v2 now appends only verified structured citation IDs as a source list when necessary. This is a smoke test, not a broad semantic/LLM quality evaluation.
+
 ## Next work, by value
 
 1. Real corpus evaluation with labeled source-page relevancy and claim-level faithfulness checks; calibrate dense threshold per embedding model.

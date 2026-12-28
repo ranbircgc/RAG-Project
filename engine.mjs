@@ -137,14 +137,17 @@ export function validateAnswer(raw,hits) {
   if(!value||typeof value.answer!=='string'||typeof value.insufficient!=='boolean'||!Array.isArray(value.citations)||value.answer.length>12000)throw Error('Model returned invalid response shape');
   if(value.insufficient)return {answer:'The retrieved passages do not provide enough evidence to answer that question.',citations:[],insufficient:true};
   const ids=new Set([...value.answer.matchAll(/\[(\d+)\]/g)].map(x=>Number(x[1])));
-  if(!value.answer.trim()||!ids.size||ids.size>hits.length)throw Error('Model answer did not contain valid source markers');
+  if(!value.answer.trim()||ids.size>hits.length||!value.citations.length)throw Error('Model answer did not contain valid citations');
   const checked=new Map();
   for(const citation of value.citations){
     if(!citation||!Number.isInteger(citation.id)||typeof citation.quote!=='string')throw Error('Model returned an invalid citation');
     const h=hits.find(h=>h.citation===citation.id),quote=norm(citation.quote);
-    if(!h||!ids.has(citation.id)||quote.length<8||!norm(h.text).includes(quote))throw Error('Model cited text that does not match retrieved evidence');
+    if(!h||(ids.size&&!ids.has(citation.id))||quote.length<8||!norm(h.text).includes(quote))throw Error('Model cited text that does not match retrieved evidence');
     checked.set(citation.id,{id:citation.id,quote});
   }
   if([...ids].some(id=>!checked.has(id)))throw Error('A source marker has no matching quote');
-  return {answer:value.answer.trim(),citations:[...checked.values()],insufficient:false};
+  // Some local models emit valid structured citations without inline markers.
+  // Append only verified IDs as a source list, never associate them with unverified claims.
+  const answer=value.answer.trim()+(ids.size?'':'\n\nSources: '+[...checked.keys()].map(id=>'['+id+']').join(' '));
+  return {answer,citations:[...checked.values()],insufficient:false};
 }

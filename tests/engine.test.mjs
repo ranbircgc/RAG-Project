@@ -58,7 +58,7 @@ test('validation accepts exact source quotation and source ID',()=>{
  const v=validateAnswer(JSON.stringify({answer:'17 cycles [1]',citations:[{id:1,quote:'requires 17 cycles'}],insufficient:false}),hits);assert.equal(v.citations[0].id,1);
 });
 test('validation refuses malformed JSON, fabricated identifiers and quotes',()=>{
- for(const invalid of ['garbage',JSON.stringify({answer:'yes [13]',citations:[{id:13,quote:'requires 17 cycles'}],insufficient:false}),JSON.stringify({answer:'yes [1]',citations:[{id:1,quote:'fabricated reference'}],insufficient:false}),JSON.stringify({answer:'yes [1]',citations:[],insufficient:false}),JSON.stringify({answer:'yes',citations:[{id:1,quote:'requires 17 cycles'}],insufficient:false})])assert.throws(()=>validateAnswer(invalid,hits));
+ for(const invalid of ['garbage',JSON.stringify({answer:'yes [13]',citations:[{id:13,quote:'requires 17 cycles'}],insufficient:false}),JSON.stringify({answer:'yes [1]',citations:[{id:1,quote:'fabricated reference'}],insufficient:false}),JSON.stringify({answer:'yes [1]',citations:[],insufficient:false})])assert.throws(()=>validateAnswer(invalid,hits));
 });
 test('insufficient response never surfaces model hallucination',()=>{
  assert.equal(validateAnswer(JSON.stringify({answer:'invented facts',citations:[],insufficient:true}),hits).insufficient,true);
@@ -70,3 +70,5 @@ test('optional cross-document graph expansion follows shared identifiers, not fa
  assert.deepEqual(r.hits.map(x=>x.id),['a','b']);assert.equal(r.hits[1].linkedFrom,'a');assert.deepEqual(r.hits[1].linkedTerms,['xr-17']);
  assert.equal(retrieve([a,b,c],'unknown gyroscope',{expandLinks:true}).hits.length,0);
 });
+
+test('valid structured citations without inline markers get an explicit checked source list',()=>{const value=validateAnswer(JSON.stringify({answer:'17 cycles',citations:[{id:1,quote:'requires 17 cycles'}],insufficient:false}),hits);assert.match(value.answer,/Sources: \[1\]/);});

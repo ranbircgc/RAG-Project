@@ -33,7 +33,7 @@ const sample=txt('handbook.txt','The Atlas battery calibration requires 17 cycle
 async function ready(opts={}){
  const page=await browser.newPage(opts);const errors=[],external=[];
  page.on('pageerror',e=>errors.push(e.message));page.on('request',r=>{if(!r.url().startsWith(base)&&!r.url().startsWith('blob:')&&!r.url().startsWith('data:'))external.push(r.url());});
- await page.goto(base);await page.locator('#ollama-status').waitFor();await page.waitForFunction(()=>document.querySelector('#model-button').textContent.includes('qwen3:8b'));
+ await page.goto(base);await page.waitForFunction(()=>document.querySelector('#model-button').textContent.includes('qwen3:8b'));
  return {page,errors,external};
 }
 async function lib(page,files){
@@ -42,7 +42,7 @@ async function lib(page,files){
 }
 async function ask(page,q){
  await page.locator('#query').fill(q);await page.locator('#send').click();
- await page.locator('#messages .message').last().locator('.answer-label').waitFor();
+ await page.locator('#messages .message').last().waitFor({state:'attached'});
 }
 async function awaitAnswer(page,label){
  await page.waitForFunction(x=>document.querySelector('#messages .message:last-child .answer-label')?.textContent.includes(x),label);
@@ -134,5 +134,27 @@ test('user can stop generation without stale model answer appearing',async()=>{
   await ask(page,'slow battery');await page.getByText('Generating from 1 passages…').waitFor();
   await page.locator('#stop').click();await awaitAnswer(page,'STOPPED');
   assert.match(await page.locator('.answer').last().innerText(),/Question stopped/);finish(env);
+ }finally{await page.close();}
+});
+test('offline first run still supports extractive evidence without starting Ollama',async()=>{
+ const offline=createRagServer({upstream:'http://127.0.0.1:1',timeoutMs:2000}),url=await listen(offline),page=await browser.newPage();
+ try{
+  await page.goto(url);await page.waitForFunction(()=>!document.querySelector('#send').disabled);
+  assert.match(await page.locator('#model-button').innerText(),/Extractive search/);
+  await lib(page,[sample]);await page.locator('#library-panel [data-close]').click();
+  await ask(page,'Atlas battery');await awaitAnswer(page,'EXTRACTIVE EVIDENCE');
+  assert.match(await page.locator('.answer').last().innerText(),/17 cycles/);
+ }finally{await page.close();await close(offline);}
+});
+test('optional linked evidence appears with inspectable cross-document rationale',async()=>{
+ const env=await ready(),{page}=env;
+ try{
+  await lib(page,[txt('battery.txt','Battery calibration follows protocol XR-17.'),txt('protocol.txt','XR-17 requires two independent reviews before operation.'),txt('fridge.txt','The refrigerator is white.')]);
+  await page.locator('#library-panel [data-close]').click();
+  await page.locator('#model-button').click();await page.locator('#generation-model').selectOption('');await page.locator('#linked-evidence').check();await page.locator('#ollama-panel [data-close]').click();
+  await ask(page,'battery calibration');await awaitAnswer(page,'EXTRACTIVE EVIDENCE');
+  assert.match(await page.locator('.citation-row').last().innerText(),/protocol.txt/);
+  await page.locator('.show-trace').last().click();assert.match(await page.locator('#diagnostics').innerText(),/Linked from battery.txt through xr-17/);await page.locator('#analytics-panel [data-close]').click();
+  finish(env);
  }finally{await page.close();}
 });

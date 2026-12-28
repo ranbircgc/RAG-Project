@@ -71,7 +71,17 @@ npx playwright-core install chromium --only-shell
 npm run test:browser
 ```
 
-Set `CHROMIUM_EXECUTABLE` to an installed Chromium-compatible binary if preferred. Tests use synthetic documents and mocked Ollama HTTP responses; no paid requests or user documents are used. See [research and decisions](RESEARCH.md) for benchmark setup, comparisons, tradeoffs and future work.
+Set `CHROMIUM_EXECUTABLE` to an installed Chromium-compatible binary if preferred. The default automated tests use synthetic documents and mocked Ollama HTTP responses; no paid requests or user documents are used.
+
+Optional real-model verification (local Ollama must already be running, with the named models installed):
+
+```bash
+ollama pull all-minilm:22m  # 46 MB compact embedding model
+ollama pull qwen3:8b       # larger local chat model; skip if already installed
+npm run test:live
+```
+
+The smoke test refuses non-local model tags and uses only fictional documents. Set `RAG_TEST_CHAT` or `RAG_TEST_EMBED` to alternate installed local models. See [research and decisions](RESEARCH.md) for benchmark setup, comparisons, tradeoffs and future work.
 
 The benchmark is small and transparent, not a general RAG accuracy claim. On 10 fictional relevant-query and 5 irrelevant-query examples, v2 BM25 hits 10/10 top-1 vs the previous scorer's 8/10, and abstains correctly on 5/5 absent queries vs 0/5 before.
 
