@@ -1,110 +1,289 @@
-if (window.pdfjsLib) window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
-const state = { docs: [], chunks: [], models: [], model: null };
-const $ = selector => document.querySelector(selector);
-const esc = value => String(value).replace(/[&<>'"]/g, char => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', "'":'&#39;', '"':'&quot;' }[char]));
-
-function tokens(text) { return (text.toLowerCase().match(/[a-z0-9][a-z0-9'-]*/g) || []).filter(word => word.length > 2); }
-function makeChunks(text, name) { const words = text.replace(/\s+/g, ' ').trim().split(' '), output = []; for (let start = 0; start < words.length; start += 90) { const passage = words.slice(start, start + 120).join(' '); if (passage.length > 20) output.push({ name, text: passage, tokens: tokens(passage) }); } return output; }
-
-function renderSources() {
-  $('#doc-count').textContent = state.docs.length;
-  $('#source-summary').textContent = state.docs.length ? `${state.docs.length} source${state.docs.length === 1 ? '' : 's'} · ${state.chunks.length} passages` : 'No sources yet';
-  $('#source-list').innerHTML = state.docs.length ? state.docs.map(doc => `<div class="source"><span class="file-badge">${doc.name.split('.').pop().slice(0, 4).toUpperCase()}</span><div><b>${esc(doc.name)}</b><small>${doc.words.toLocaleString()} words · ${doc.count} passages</small></div></div>`).join('') : '<p class="empty">Upload files or a folder to begin.</p>';
+import {LIMITS,makeChunks,wordCount,retrieve,validateAnswer,isOverview} from './engine.mjs';
+import {extractFile,filesFromDrop} from './ingest.mjs';
+const $=s=>document.querySelector(s);
+const el=(tag,cls,text)=>{const x=document.createElement(tag);if(cls)x.className=cls;if(text!==undefined)x.textContent=text;return x;};
+const state={docs:[],chunks:[],models:[],generation:'',embedding:'',embedKey:'',vectors:new Map(),online:false,operation:null,ingesting:false,detecting:false,trace:null,history:[],previous:null,sequence:0};
+const dialogs=new Map([...document.querySelectorAll('dialog')].map(x=>[x.id,x]));
+const open=id=>{const d=dialogs.get(id);if(!d.open)d.showModal();};
+for(const b of document.querySelectorAll('[data-close]'))b.onclick=()=>dialogs.get(b.dataset.close).close();
+const selected=()=>state.docs.filter(d=>d.selected);
+const model=name=>state.models.find(m=>m.name===name);
+const generation=()=>model(state.generation);
+const activeChunks=()=>{const ids=new Set(selected().map(d=>d.id));return state.chunks.filter(c=>ids.has(c.docId));};
+function notify(message){$('#session-message').textContent=message;}
+function scroll(){requestAnimationFrame(()=>{$('#chat-area').scrollTop=$('#chat-area').scrollHeight;});}
+function labelModel(){const m=generation();return m?m.name+(m.location==='cloud'?' · cloud':' · local'):'Extractive search';}
+function renderPrivacy(){
+  const m=generation(),cloud=m?.location==='cloud';
+  $('#model-button').textContent=labelModel();
+  $('#sidebar-mode').textContent=cloud?'Cloud selected · opt-in':m?'Local Ollama':'Local retrieval';
+  $('#sidebar-status').textContent=state.online?'Ollama connected':'Works without Ollama';
+  $('#status-dot').classList.toggle('cloud',cloud);
+  $('#privacy-note').textContent=cloud?'Cloud selected · permission required per question':'Local processing · Session-only library';
 }
-async function extractText(file) {
-  const extension = file.name.split('.').pop().toLowerCase();
-  if (file.name.toLowerCase().endsWith('.pdf')) {
-    if (!window.pdfjsLib) throw Error('The PDF reader could not load.');
-    const pdf = await window.pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise, pages = [];
-    for (let pageNo = 1; pageNo <= pdf.numPages; pageNo++) { const page = await pdf.getPage(pageNo), content = await page.getTextContent(); pages.push(content.items.map(item => item.str).join(' ')); }
-    return pages.join('\n');
+function renderSources(){
+  const docs=state.docs,sel=selected().length,count=state.chunks.length;
+  $('#doc-count').textContent=docs.length;$('#mobile-count').textContent=docs.length;
+  $('#source-summary').textContent=docs.length?sel+' of '+docs.length+' sources · '+count+' passages':'No sources yet';
+  $('#source-button').textContent=docs.length&&sel!==docs.length?sel+' sources selected':'All sources';
+  $('#hero-status').textContent=docs.length?sel+' selected · '+count+' indexed passages':'No sources indexed yet';
+  const list=$('#source-list');list.replaceChildren();
+  if(!docs.length)list.append(el('p','empty','Upload files or a folder to begin.'));
+  for(const d of docs){
+    const box=el('div','source'),badge=el('span','file-badge',d.name.split('.').pop().slice(0,5).toUpperCase()),label=el('label'),check=el('input');
+    check.type='checkbox';check.checked=d.selected;check.disabled=!!state.operation||state.ingesting;check.setAttribute('aria-label','Include '+d.name);
+    check.onchange=()=>{d.selected=check.checked;renderSources();};
+    const content=el('div');content.append(el('b','',d.name),el('small','',d.words.toLocaleString()+' words · '+d.count+' passages'+(d.pages?(' · '+d.pages+' pages'):'')));
+    label.append(check,content);
+    const remove=el('button','remove-doc','×');remove.type='button';remove.disabled=check.disabled;remove.setAttribute('aria-label','Remove '+d.name);
+    remove.onclick=()=>{const ids=new Set(state.chunks.filter(c=>c.docId===d.id).map(c=>c.id));state.docs=state.docs.filter(x=>x!==d);state.chunks=state.chunks.filter(c=>c.docId!==d.id);for(const id of ids)state.vectors.delete(id);renderSources();notify('Source removed from library.');};
+    box.append(badge,label,remove);list.append(box);
   }
-  if (extension === 'docx') {
-    if (!window.mammoth) await new Promise((resolve, reject) => { const script = document.createElement('script'); script.src = 'https://unpkg.com/mammoth@1.8.0/mammoth.browser.min.js'; script.onload = resolve; script.onerror = () => reject(Error('The DOCX reader could not load.')); document.head.append(script); });
-    const result = await window.mammoth.extractRawText({ arrayBuffer: await file.arrayBuffer() }); return result.value;
-  }
-  const raw = await file.text();
-  return file.name.toLowerCase().endsWith('.html') ? raw.replace(/<[^>]*>/g, ' ') : raw;
+  const locked=!!state.operation||state.ingesting;
+  $('#clear-sources').disabled=locked||!docs.length;$('#select-all').disabled=locked||!docs.length;
 }
-async function addFiles(files) {
-  for (const file of files) {
-    const name = file.webkitRelativePath || file.name;
-    if (state.docs.some(doc => doc.name === name)) continue;
-    try { const text = await extractText(file), passages = makeChunks(text, name); state.docs.push({ name, words: tokens(text).length, count: passages.length }); state.chunks.push(...passages); }
-    catch { state.docs.push({ name, words: 0, count: 0 }); }
-  }
+function setLocked(){
+  const busy=!!state.operation,locked=busy||state.ingesting;
+  for(const id of ['file-input','folder-input','generation-model','embedding-model','top-k','linked-evidence'])$('#'+id).disabled=locked;
+  $('#refresh-models').disabled=locked||state.detecting;
+  $('#send').disabled=locked||state.detecting;$('#send').hidden=busy;$('#stop').hidden=!busy;
+  $('#new-chat').disabled=state.ingesting;$('#mobile-new').disabled=state.ingesting;
+  $('#followup').disabled=busy||!state.previous;$('#export-chat').disabled=busy||!state.history.length;
+  document.querySelectorAll('.suggestion').forEach(b=>b.disabled=locked||state.detecting);
   renderSources();
 }
-async function filesFromDrop(items) {
-  const output = [];
-  const visit = entry => new Promise(resolve => {
-    if (entry.isFile) entry.file(file => { output.push(file); resolve(); });
-    else if (entry.isDirectory) { const reader = entry.createReader(), read = () => reader.readEntries(async entries => { if (!entries.length) return resolve(); await Promise.all(entries.map(visit)); read(); }); read(); }
-    else resolve();
-  });
-  await Promise.all([...items].map(item => item.webkitGetAsEntry ? visit(item.webkitGetAsEntry()) : Promise.resolve()));
-  return output;
+async function call(path,body,signal){
+  const response=await fetch('/api/ollama/'+path,{method:body?'POST':'GET',headers:body?{'Content-Type':'application/json','X-RAG-Request':'1'}:undefined,body:body?JSON.stringify(body):undefined,signal,cache:'no-store'});
+  const p=await response.json().catch(()=>({}));
+  if(!response.ok)throw Error(p.error||'Local service returned '+response.status);
+  return p;
 }
-function retrieve(question) {
-  const terms = tokens(question);
-  const ranked = state.chunks.map(chunk => { const frequency = {}; chunk.tokens.forEach(term => frequency[term] = (frequency[term] || 0) + 1); return { ...chunk, score: terms.reduce((score, term) => score + (frequency[term] || 0), 0) / Math.sqrt(chunk.tokens.length || 1) + terms.filter(term => frequency[term]).length * .35 }; }).sort((a, b) => b.score - a.score);
-  const matches = ranked.filter(chunk => chunk.score > 0);
-  if (matches.length) return matches.slice(0, 5);
-  const broadQuestion = /summar|overview|document|knowledge|what.{0,12}(contain|say|about)|key.{0,12}(insight|point|finding)/i.test(question);
-  return ranked.slice(0, broadQuestion ? 12 : 5);
+function option(label,value){const o=el('option','',label);o.value=value;return o;}
+function populateModels(){
+  const g=$('#generation-model'),e=$('#embedding-model');
+  g.replaceChildren(option('Extractive only (no Ollama needed)',''));
+  e.replaceChildren(option('Keyword search (BM25)',''));
+  for(const m of state.models){
+    if(m.location==='unknown')continue;
+    if(m.embedding){if(m.location==='local')e.append(option(m.name+' · local',m.name));}
+    else g.append(option(m.name+' · '+m.location,m.name));
+  }
+  g.value=state.generation;e.value=state.embedding;
+  if(g.value!==state.generation)state.generation='';
+  if(e.value!==state.embedding){state.embedding='';state.vectors.clear();state.embedKey='';}
+  renderPrivacy();
 }
-function retrievalAnswer(hits) {
-  if (!state.chunks.length) return 'Your knowledge base is empty. Open <strong>Knowledge library</strong> and upload a file or folder.';
-  if (!hits.length) return 'I couldn’t find a passage that answers that. Try terms used in your documents.';
-  return `<strong>Grounded answer</strong><br>${esc(hits[0].text)}${hits[1] ? `<br><br>Related context: ${esc(hits[1].text.slice(0, 240))}…` : ''}`;
+async function detectModels(initial=false){
+  if(state.detecting||state.operation||state.ingesting)return;
+  state.detecting=true;setLocked();
+  const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort(),7000);
+  try{
+    const payload=await call('tags',null,ctl.signal);state.online=true;state.models=payload.models||[];
+    if(initial){
+      const local=state.models.filter(m=>m.location==='local'&&!m.embedding);
+      state.generation=(local.find(m=>m.name==='qwen3:8b')||local[0])?.name||'';
+    }
+    $('#ollama-status').textContent=state.models.length?'Connected to local Ollama. Select a model below.':'Ollama is running, but no installed models were found.';
+    if(state.models.some(m=>m.location==='unknown'))$('#ollama-status').textContent+=' Unverified model locations were excluded.';
+  }catch{state.online=false;state.models=[];$('#ollama-status').textContent='Ollama offline. Start with ollama serve, then refresh. Extractive search still works.';}
+  finally{clearTimeout(timer);state.detecting=false;populateModels();setLocked();}
 }
-function addUser(question) { $('#hero').style.display = 'none'; $('#messages').insertAdjacentHTML('beforeend', `<div class="user-message"><span>${esc(question)}</span></div>`); }
-function addAnswer(html, hits, label = 'LOCAL RETRIEVAL') { const template = $('#message-template').content.cloneNode(true); template.querySelector('.message-label span').textContent = label; template.querySelector('.answer').innerHTML = html; template.querySelector('.citation-row').innerHTML = hits.map((hit, index) => `<button class="citation" title="${esc(hit.text)}"><b>[${index + 1}]</b>${esc(hit.name)}</button>`).join(''); $('#messages').append(template); return $('#messages').lastElementChild; }
-async function askOllama(question, hits) {
-  const context = hits.map((hit, index) => `[${index + 1}] ${hit.name}\n${hit.text}`).join('\n\n');
-  const prompt = context ? `You are a helpful assistant. Answer from the supplied source passages and cite passage numbers such as [1]. If the answer is not in the sources, say so rather than inventing it.\n\nSOURCES:\n${context}\n\nQUESTION: ${question}` : `You are a helpful, concise chatbot. Answer the user's question naturally.\n\nQUESTION: ${question}`;
-  const controller = new AbortController(), timeout = setTimeout(() => controller.abort(), 60000);
-  const response = await fetch('/api/ollama/chat', { method: 'POST', signal: controller.signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: state.model, messages: [{ role: 'user', content: prompt }], stream: false, think: false, options: { temperature: 0.2, num_predict: 500 } }) });
-  clearTimeout(timeout);
-  if (!response.ok) { const payload = await response.json().catch(() => ({})); throw Error(payload.error || `Ollama returned ${response.status}`); }
-  const payload = await response.json(); return esc(payload.message.content).replace(/\n/g, '<br>');
+$('#generation-model').onchange=e=>{state.generation=e.target.value;renderPrivacy();};
+$('#embedding-model').onchange=e=>{state.embedding=e.target.value;state.embedKey='';state.vectors.clear();$('#embed-status').textContent=state.embedding?'Selected model will index selected documents locally on the next question.':'Keyword search works without any AI model. Optional: ollama pull nomic-embed-text.';};
+async function addFiles(input){
+  if(state.ingesting||state.operation)return;
+  state.ingesting=true;setLocked();
+  const failures=$('#ingest-errors');failures.replaceChildren();let added=0,skipped=0;
+  try{
+    for(const item of input){
+      const file=item.file||item,name=String(item.name||file.webkitRelativePath||file.name).slice(0,350);
+      $('#ingest-status').textContent='Reading '+name+'…';
+      try{
+        if(state.docs.length>=LIMITS.files)throw Error('Library file limit reached');
+        if(file.size>LIMITS.fileBytes)throw Error('File exceeds 25 MB limit');
+        const bytes=await file.arrayBuffer();
+        const hash=[...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(b=>b.toString(16).padStart(2,'0')).join('');
+        if(state.docs.some(d=>d.hash===hash)){skipped++;continue;}
+        const pages=await extractFile(file);
+        const id='d'+(++state.sequence),doc={id,name,hash,selected:true,words:pages.reduce((a,p)=>a+wordCount(p.text),0),pages:pages[0]?.page?pages.length:0};
+        const chunks=makeChunks(pages,doc);
+        if(!chunks.length)throw Error('No passages to index');
+        if(state.chunks.length+chunks.length>LIMITS.chunks)throw Error('Library passage limit reached; use a smaller file or remove a source');
+        doc.count=chunks.length;state.docs.push(doc);state.chunks.push(...chunks);added++;
+        renderSources();
+      }catch(e){failures.append(el('li','',name+': '+(e.message||'Could not read file')));}
+      if(failures.childElementCount>=60){failures.append(el('li','','Stopped after 60 file errors.'));break;}
+    }
+  }finally{
+    state.ingesting=false;$('#ingest-status').textContent=added+' added'+(skipped?', '+skipped+' identical files skipped':'')+'.';
+    if(failures.childElementCount)$('#ingest-status').textContent+=' Some files were not indexed; see details.';
+    $('#file-input').value='';$('#folder-input').value='';setLocked();
+  }
 }
-async function send(question) {
-  question = question.trim(); if (!question) return;
-  $('#query').value = ''; addUser(question); const hits = retrieve(question);
-  if (!state.model) { addAnswer(retrievalAnswer(hits), hits); return; }
-  const message = addAnswer('<span style="color:#9aa3b5">Thinking with Ollama…</span>', hits, `OLLAMA · ${state.model}`);
-  try { message.querySelector('.answer').innerHTML = await askOllama(question, hits); }
-  catch (error) { message.querySelector('.answer').innerHTML = `<strong>Ollama couldn’t respond.</strong><br><span style="color:#9aa3b5">${esc(error.message)}</span><br><br>${retrievalAnswer(hits)}`; }
-  $('#chat-area').scrollTop = $('#chat-area').scrollHeight;
+async function hybrid(chunks,question,ctl){
+  const m=model(state.embedding);
+  if(!m||m.location!=='local'||!m.embedding)return null;
+  if(chunks.length>LIMITS.embedChunks)throw Error('Too many selected passages for local semantic indexing (max 500)');
+  const key=m.name+':'+m.digest;if(state.embedKey!==key){state.vectors.clear();state.embedKey=key;}
+  const missing=chunks.filter(c=>!state.vectors.has(c.id));
+  for(let i=0;i<missing.length;i+=8){
+    if(ctl.signal.aborted)throw new DOMException('Stopped','AbortError');
+    const batch=missing.slice(i,i+8);
+    notify('Indexing semantic passages '+Math.min(i+batch.length,missing.length)+' / '+missing.length+'…');
+    $('#embed-status').textContent='Building local index ('+Math.min(i+batch.length,missing.length)+' / '+missing.length+')';
+    const p=await call('embed',{model:m.name,digest:m.digest,input:batch.map(c=>c.text)},ctl.signal);
+    batch.forEach((c,j)=>state.vectors.set(c.id,p.embeddings[j]));
+  }
+  notify('Matching semantic evidence…');
+  const p=await call('embed',{model:m.name,digest:m.digest,input:[question]},ctl.signal);
+  $('#embed-status').textContent=state.vectors.size+' passages indexed in memory with '+m.name+'.';
+  return {embeddings:state.vectors,queryVector:p.embeddings[0]};
 }
-function renderModels() {
-  const list = $('#model-list');
-  if (!state.models.length) { list.innerHTML = '<p class="empty">No models found. Run <code>ollama pull qwen3:8b</code>.</p>'; return; }
-  list.innerHTML = state.models.map(model => `<button class="model-choice ${model.name === state.model ? 'selected' : ''}" data-model="${esc(model.name)}"><b>${esc(model.name)}</b><small>${model.name.includes('cloud') ? 'Ollama cloud' : 'Runs locally on this Mac'}</small></button>`).join('');
-  list.querySelectorAll('button').forEach(button => button.onclick = () => { state.model = button.dataset.model; $('#model-button').innerHTML = `◎ ${esc(state.model)} <span>⌄</span>`; $('#privacy-note').textContent = state.model.includes('cloud') ? '☁ Retrieved passages are sent to your selected Ollama cloud model.' : '◉ Documents and model run locally on your Mac.'; renderModels(); $('#ollama-panel').classList.remove('open'); });
+function inspect(hit,quote){
+  $('#citation-heading').textContent='['+hit.citation+'] '+hit.name;
+  $('#citation-location').textContent=(hit.page?'PDF page '+hit.page+' · ':'')+'Passage '+hit.number;
+  const q=$('#citation-quote');q.hidden=!quote;q.textContent=quote?'Matched model quote: “'+quote+'”':'';
+  $('#citation-text').textContent=hit.text;
+  const existing=[...dialogs.values()].find(d=>d.open&&d.id!=='citation-panel');if(existing)existing.close();open('citation-panel');
 }
-async function detectOllama() {
-  try {
-    const response = await fetch('/api/ollama/tags'), payload = await response.json();
-    if (!response.ok) throw Error(payload.error);
-    state.models = payload.models || [];
-    const cloud = 'gpt-oss:120b-cloud'; if (!state.models.some(model => model.name === cloud)) state.models.unshift({ name: cloud });
-    state.model = state.models.some(model => model.name === 'qwen3:8b') ? 'qwen3:8b' : cloud;
-    $('#ollama-status').textContent = state.model === cloud ? 'Cloud default: gpt-oss:120b-cloud. Sign in to Ollama first.' : 'qwen3:8b is ready locally. A cloud model is also available below.';
-    $('#model-button').innerHTML = `◎ ${esc(state.model)} <span>⌄</span>`;
-    $('#privacy-note').textContent = state.model === cloud ? '☁ Retrieved passages are sent to your selected Ollama cloud model.' : '◉ Documents and model run locally on your Mac.';
-  } catch { $('#ollama-status').textContent = 'Ollama is unavailable. Start it with “ollama serve”, then refresh.'; $('#model-button').innerHTML = '◎ Ollama offline <span>⌄</span>'; }
-  renderModels();
+function renderTrace(trace){
+  const container=$('#diagnostics');container.replaceChildren();
+  if(!trace){container.append(el('p','empty','Ask a question to inspect retrieval results.'));return;}
+  const dl=el('dl');
+  for(const [k,v] of Object.entries({'Retrieval method':trace.mode,'Selected sources':trace.sources,'Indexed passages searched':trace.searched,'Candidates':trace.candidates,'Evidence used':trace.hits.length,'Retrieval latency':trace.retrievalMs+' ms','Generation':trace.generation||'Not requested','Answer status':trace.status||'Pending'})){
+    dl.append(el('dt','',k),el('dd','',String(v)));
+  }
+  container.append(dl);
+  if(trace.warning)container.append(el('p','status',trace.warning));
+  for(const h of trace.hits){
+    const card=el('div','diagnostic-card');
+    card.append(el('strong','', '['+h.citation+'] '+h.name+(h.page?' · page '+h.page:'')));
+    let scores=[];if(h.bm25!==undefined)scores.push('BM25 '+h.bm25.toFixed(3));if(h.cosine!==undefined)scores.push('cosine '+h.cosine.toFixed(3));if(h.rrf!==undefined)scores.push('RRF '+h.rrf.toFixed(4));
+    if(h.sample)scores.push('Overview sample');if(h.linkedFromName)scores.push('Linked from '+h.linkedFromName+' through '+h.linkedTerms.join(', ')+' (shared terms, not factual relation)');
+    card.append(el('p','',scores.join(' · ')+(h.matched?.length?' · Terms: '+h.matched.join(', '):'')));
+    card.append(el('p','',h.text.slice(0,180)+(h.text.length>180?'…':'')));
+    const b=el('button','text-button','Inspect passage');b.onclick=()=>inspect(h);card.append(b);container.append(card);
+  }
 }
-
-$('#send').onclick = () => send($('#query').value);
-$('#query').onkeydown = event => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); send(event.target.value); } };
-document.querySelectorAll('.suggestion').forEach(button => button.onclick = () => send(button.dataset.query));
-$('#focus-library').onclick = () => $('#library-panel').classList.add('open'); $('#close-panel').onclick = () => $('#library-panel').classList.remove('open');
-$('#model-button').onclick = () => $('#ollama-panel').classList.add('open'); $('#close-ollama').onclick = () => $('#ollama-panel').classList.remove('open');
-$('#file-input').onchange = event => addFiles(event.target.files); $('#folder-input').onchange = event => addFiles(event.target.files); $('#folder-link').onclick = event => { event.preventDefault(); event.stopPropagation(); $('#folder-input').click(); };
-const dropzone = $('#dropzone'); ['dragenter', 'dragover'].forEach(type => dropzone.addEventListener(type, event => { event.preventDefault(); dropzone.classList.add('drag'); })); ['dragleave', 'drop'].forEach(type => dropzone.addEventListener(type, event => { event.preventDefault(); dropzone.classList.remove('drag'); })); dropzone.addEventListener('drop', async event => { const files = await filesFromDrop(event.dataTransfer.items); await addFiles(files.length ? files : event.dataTransfer.files); });
-$('#clear-sources').onclick = () => { state.docs = []; state.chunks = []; renderSources(); }; $('#new-chat').onclick = () => { $('#messages').innerHTML = ''; $('#hero').style.display = 'block'; $('#query').focus(); };
-document.addEventListener('keydown', event => { if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); $('#query').focus(); } });
-renderSources(); detectOllama();
+function presentTrace(trace){renderTrace(trace);open('analytics-panel');}
+function newMessage(question){
+  $('#hero').hidden=true;$('#messages').append(el('div','user-message',question));
+  const template=$('#message-template').content.cloneNode(true);$('#messages').append(template);
+  const card=$('#messages').lastElementChild;card.querySelector('.answer').textContent='Searching sources…';
+  card.querySelector('.copy-answer').disabled=true;
+  card.querySelector('.show-trace').disabled=true;
+  scroll();return card;
+}
+function finishMessage(card,{answer,hits=[],label,trace,quotes=[]}){
+  card.querySelector('.answer-label').textContent=label;
+  card.querySelector('.answer').textContent=answer;
+  const cite=card.querySelector('.citation-row');cite.replaceChildren();
+  for(const h of hits){
+    const b=el('button','citation');b.type='button';
+    const quote=quotes.find(q=>q.id===h.citation)?.quote;
+    b.append(el('b','', '['+h.citation+']'),document.createTextNode(h.name+(h.page?' · p. '+h.page:'')));
+    b.onclick=()=>inspect(h,quote);cite.append(b);
+  }
+  const copy=card.querySelector('.copy-answer');copy.disabled=false;copy.onclick=async()=>{try{await navigator.clipboard.writeText(answer);notify('Answer copied.');}catch{notify('Clipboard unavailable; select and copy the text instead.');}};
+  const details=card.querySelector('.show-trace');details.disabled=!trace;details.onclick=()=>presentTrace(trace);
+  scroll();
+}
+function evidenceText(hits,overview){
+  if(!hits.length)return 'No relevant evidence found in the selected sources. Try different words, select more sources, or enable local semantic retrieval.';
+  return (overview?'Sampled overview (not a complete summary):':'Retrieved evidence (not a generated answer):')+'\n\n'+hits.map(h=>'['+h.citation+'] '+h.text).join('\n\n');
+}
+async function consent(question,hits,m){
+  const d=dialogs.get('cloud-panel');
+  $('#cloud-description').textContent=m.name+' will receive your question ('+question.length+' characters) and '+hits.length+' evidence passages.';
+  $('#cloud-sources').replaceChildren(...[...new Set(hits.map(h=>h.name))].map(name=>el('li','',name)));
+  d.returnValue='cancel';d.showModal();
+  return new Promise(resolve=>d.addEventListener('close',()=>resolve(d.returnValue==='allow'),{once:true}));
+}
+async function send(question){
+  question=question.trim();if(!question||state.operation||state.ingesting||state.detecting)return;
+  if(question.length>LIMITS.queryChars){notify('Question is over the character limit.');return;}
+  const available=activeChunks(),m=generation(),usePrevious=$('#followup').checked&&state.previous;
+  const fullQuestion=usePrevious?('Previous question: '+state.previous+'\nFollow-up: '+question).slice(0,LIMITS.queryChars):question;
+  const now=performance.now(),ctl=new AbortController();state.operation=ctl;$('#query').value='';setLocked();
+  const card=newMessage(question);
+  let trace={mode:'Not started',sources:selected().length,searched:available.length,hits:[],candidates:0,retrievalMs:0,status:'Pending'},result;
+  try{
+    if(!available.length){
+      trace.status='No selected sources';result={answer:'Your selected knowledge base is empty. Open Knowledge library and add or select documents first.',label:'NO EVIDENCE',hits:[]};
+    }else{
+      let semantic=null;
+      if(state.embedding&&!isOverview(question)){
+        try{semantic=await hybrid(available,fullQuestion,ctl);}
+        catch(e){if(ctl.signal.aborted)throw e;trace.warning='Semantic retrieval unavailable; used keyword search. '+e.message;}
+      }
+      if(ctl.signal.aborted)throw new DOMException('Stopped','AbortError');
+      const r=retrieve(available,isOverview(question)?question:fullQuestion,{...semantic,topK:Number($('#top-k').value),expandLinks:$('#linked-evidence').checked});
+      Object.assign(trace,r,{retrievalMs:Math.round(performance.now()-now)});
+      if(!r.hits.length){trace.status='Abstained: no matching evidence';result={answer:evidenceText([],false),label:'NO EVIDENCE',hits:[]};}
+      else if(!m){trace.status='Extractive results';result={answer:evidenceText(r.hits,r.overview),label:r.overview?'SAMPLED OVERVIEW':'EXTRACTIVE EVIDENCE',hits:r.hits};}
+      else{
+        let allowed=m.location!=='cloud';
+        if(!allowed)allowed=await consent(fullQuestion,r.hits,m);
+        if(!allowed){trace.status='Cloud request declined; local evidence only';result={answer:evidenceText(r.hits,r.overview),label:'LOCAL EVIDENCE',hits:r.hits};}
+        else{
+          trace.generation=m.name+' · '+m.location;notify('Generating cited answer…');card.querySelector('.answer').textContent='Generating from '+r.hits.length+' passages…';
+          try{
+            const p=await call('chat',{model:m.name,question:fullQuestion,hits:r.hits.map(h=>({name:h.name,text:h.text,page:h.page,citation:h.citation})),overview:!!r.overview,cloudConsent:m.location==='cloud'&&allowed},ctl.signal);
+            const validated=validateAnswer(p.content,r.hits);
+            if(validated.insufficient){
+              trace.status='Model abstained: insufficient evidence';result={answer:validated.answer,label:'INSUFFICIENT EVIDENCE',hits:[]};
+            }else{
+              const cited=r.hits.filter(h=>validated.citations.some(c=>c.id===h.citation));
+              trace.status='Source IDs and quotes checked';
+              result={answer:(r.overview?'Sampled overview; not exhaustive.\n\n':'')+validated.answer+'\n\nSource quotes were checked. Review the answer against the passages.',label:(m.location==='cloud'?'CLOUD':'LOCAL')+' · QUOTES CHECKED',hits:cited,quotes:validated.citations};
+            }
+          }catch(e){if(ctl.signal.aborted)throw e;
+            trace.status='Generation unavailable or citations invalid; extractive fallback';trace.warning=e.message;
+            result={answer:'The model did not return a verifiable cited answer. Showing the original evidence instead.\n\n'+evidenceText(r.hits,r.overview),label:'EXTRACTIVE FALLBACK',hits:r.hits};
+          }
+        }
+      }
+    }
+  }catch(e){
+    trace.status=ctl.signal.aborted?'Stopped by user':'Unable to retrieve evidence';trace.warning=ctl.signal.aborted?'':e.message;
+    result={answer:ctl.signal.aborted?'Question stopped. No further requests will be made.':'Could not complete the request: '+e.message,label:ctl.signal.aborted?'STOPPED':'RETRIEVAL ERROR',hits:[]};
+  }finally{
+    if(state.operation===ctl){
+      state.operation=null;state.trace=trace;
+      finishMessage(card,{...result,trace});
+      state.history.push({question,answer:result.answer,label:result.label,trace,evidence:result.hits,quotes:result.quotes||[]});
+      if(!ctl.signal.aborted&&trace.hits.length)state.previous=question;
+      setLocked();notify(trace.warning||trace.status);
+    }
+  }
+}
+function reset(){
+  if(state.operation){state.operation.abort();state.operation=null;}
+  state.history=[];state.trace=null;state.previous=null;$('#followup').checked=false;
+  $('#messages').replaceChildren();$('#hero').hidden=false;$('#query').value='';setLocked();notify('New conversation. Sources are retained.');$('#query').focus();
+}
+function exportChat(){
+  if(!state.history.length)return;
+  const report={app:'RAG Studio',version:2,createdAt:new Date().toISOString(),notice:'Contains question text, answers and source passages. Keep it private.',conversation:state.history};
+  const blob=new Blob([JSON.stringify(report,null,2)],{type:'application/json'});
+  const url=URL.createObjectURL(blob),a=el('a');a.href=url;a.download='rag-studio-conversation.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),2000);notify('Conversation exported. Contains source text.');
+}
+$('#query-form').onsubmit=e=>{e.preventDefault();send($('#query').value);};
+$('#query').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();send(e.target.value);}};
+$('#stop').onclick=()=>{state.operation?.abort();notify('Stopping…');};
+for(const b of document.querySelectorAll('.suggestion'))b.onclick=()=>send(b.dataset.query);
+for(const id of ['focus-library','hero-upload','source-button','mobile-library'])$('#'+id).onclick=()=>open('library-panel');
+for(const id of ['focus-analytics','mobile-diagnostics'])$('#'+id).onclick=()=>presentTrace(state.trace);
+$('#focus-chat').onclick=()=>$('#query').focus();
+$('#model-button').onclick=()=>open('ollama-panel');
+$('#refresh-models').onclick=()=>detectModels(false);
+$('#file-input').onchange=e=>addFiles([...e.target.files]);
+$('#folder-input').onchange=e=>addFiles([...e.target.files]);
+const dropzone=$('#dropzone');for(const type of ['dragenter','dragover'])dropzone.addEventListener(type,e=>{e.preventDefault();dropzone.classList.add('drag');});
+for(const type of ['dragleave','drop'])dropzone.addEventListener(type,e=>{e.preventDefault();dropzone.classList.remove('drag');});
+dropzone.addEventListener('drop',async e=>{const items=[...e.dataTransfer.items],fallback=[...e.dataTransfer.files];const files=await filesFromDrop(items,fallback);await addFiles(files);});
+$('#select-all').onclick=()=>{state.docs.forEach(d=>d.selected=true);renderSources();};
+$('#clear-sources').onclick=()=>{state.docs=[];state.chunks=[];state.vectors.clear();$('#ingest-errors').replaceChildren();$('#ingest-status').textContent='Library cleared. Existing chat answers are retained.';renderSources();};
+$('#new-chat').onclick=reset;$('#mobile-new').onclick=reset;$('#export-chat').onclick=exportChat;
+document.addEventListener('keydown',e=>{if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'&&![...dialogs.values()].some(d=>d.open)){e.preventDefault();$('#query').focus();}});
+setLocked();renderPrivacy();detectModels(true);

@@ -1,0 +1,138 @@
+import test,{before,after} from 'node:test';import assert from 'node:assert/strict';
+import {createServer} from 'node:http';import {readFileSync} from 'node:fs';
+import {chromium} from 'playwright-core';
+import {createRagServer} from '../server.mjs';
+import {docx,pdfFixture} from './fixtures.mjs';
+const local={name:'qwen3:8b',digest:'a'.repeat(64),size:4_000_000_000};
+const cloud={name:'gpt-oss:120b-cloud',digest:'b'.repeat(64),size:1024,remote_host:'https://ollama.com'};
+const embed={name:'nomic-embed-text:latest',digest:'c'.repeat(64),size:200_000_000};
+let mock,server,base,browser,traffic=[];
+const listen=s=>new Promise(resolve=>s.listen(0,'127.0.0.1',()=>resolve('http://127.0.0.1:'+s.address().port)));
+const close=s=>new Promise(resolve=>s.close(resolve));
+before(async()=>{
+ mock=createServer(async(req,res)=>{
+   let p='';for await(const c of req)p+=c;const data=p?JSON.parse(p):null;traffic.push({url:req.url,data});
+   let result;
+   if(req.url==='/api/tags')result={models:[local,cloud,embed]};
+   else if(req.url==='/api/chat'){
+     const q=JSON.parse(data.messages[1].content),source=q.sources[0];
+     if(q.question.includes('slow'))await new Promise(r=>setTimeout(r,1200));
+     const invalid=q.question.includes('fabricated');
+     result={message:{content:JSON.stringify({answer:invalid?'bad [9]':'Answer from evidence [1]',citations:[{id:invalid?9:1,quote:invalid?'false quote':source.text.slice(0,30)}],insufficient:false})}};
+   }else if(req.url==='/api/embed')result={embeddings:data.input.map(x=>/battery|recharge|atlas/i.test(x)?[1,0]:[0,1])};
+   else{res.writeHead(404);res.end();return;}
+   if(!res.destroyed){res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify(result));}
+ });
+ server=createRagServer({upstream:await listen(mock),timeoutMs:6000});base=await listen(server);
+ const executablePath=process.env.CHROMIUM_EXECUTABLE||undefined;
+ browser=await chromium.launch({headless:true,executablePath,args:['--no-sandbox']});
+});
+after(async()=>{await browser?.close();if(server)await close(server);if(mock)await close(mock);});
+const txt=(name,text)=>({name,mimeType:'text/plain',buffer:Buffer.from(text)});
+const sample=txt('handbook.txt','The Atlas battery calibration requires 17 cycles at room temperature. A slow battery test lasts 45 minutes. The fabricated battery status phrase is a test.');
+async function ready(opts={}){
+ const page=await browser.newPage(opts);const errors=[],external=[];
+ page.on('pageerror',e=>errors.push(e.message));page.on('request',r=>{if(!r.url().startsWith(base)&&!r.url().startsWith('blob:')&&!r.url().startsWith('data:'))external.push(r.url());});
+ await page.goto(base);await page.locator('#ollama-status').waitFor();await page.waitForFunction(()=>document.querySelector('#model-button').textContent.includes('qwen3:8b'));
+ return {page,errors,external};
+}
+async function lib(page,files){
+ await page.locator('#hero-upload').click();await page.locator('#file-input').setInputFiles(files);
+ await page.waitForFunction(()=>/added/.test(document.querySelector('#ingest-status').textContent));
+}
+async function ask(page,q){
+ await page.locator('#query').fill(q);await page.locator('#send').click();
+ await page.locator('#messages .message').last().locator('.answer-label').waitFor();
+}
+async function awaitAnswer(page,label){
+ await page.waitForFunction(x=>document.querySelector('#messages .message:last-child .answer-label')?.textContent.includes(x),label);
+}
+async function selectExtractive(page){
+ await page.locator('#model-button').click();await page.locator('#generation-model').selectOption('');await page.locator('#ollama-panel [data-close]').click();
+}
+function finish({errors,external}){assert.deepEqual(errors,[]);assert.deepEqual(external,[]);}
+test('real desktop upload PDF+DOCX+TXT, duplicate detection, page citation and source selection',async()=>{
+ const env=await ready(),{page}=env;
+ try{
+  await lib(page,[{name:'manual.pdf',mimeType:'application/pdf',buffer:pdfFixture()},{name:'schedule.docx',mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',buffer:docx},sample,txt('duplicate.txt',sample.buffer.toString()),txt('bad.bin','invalid binary type')]);
+  assert.match(await page.locator('#ingest-status').innerText(),/3 added, 1 identical/);
+  assert.match(await page.locator('#ingest-errors').innerText(),/bad.bin/);
+  await page.getByRole('checkbox',{name:'Include handbook.txt'}).uncheck();
+  await page.getByRole('checkbox',{name:'Include schedule.docx'}).uncheck();
+  await page.locator('#library-panel [data-close]').click();await selectExtractive(page);
+  await ask(page,'How many cycles does the Atlas battery require?');await awaitAnswer(page,'EXTRACTIVE EVIDENCE');
+  assert.match(await page.locator('.citation-row').innerText(),/manual.pdf · p. 2/);
+  await page.locator('.citation-row button').first().click();
+  assert.match(await page.locator('#citation-text').innerText(),/Atlas battery requires 17 cycles/);
+  await page.locator('#citation-panel [data-close]').click();
+  await page.locator('#source-button').click();await page.locator('#select-all').click();await page.locator('#library-panel [data-close]').click();
+  await ask(page,'Orion launch date');await awaitAnswer(page,'EXTRACTIVE EVIDENCE');
+  assert.match(await page.locator('.citation-row').last().innerText(),/schedule.docx/);
+  finish(env);
+ }finally{await page.close();}
+});
+test('real local mock generation validates citation, rejects fabricated output, abstains without inference',async()=>{
+ const env=await ready(),{page}=env;
+ try{
+  await lib(page,[sample]);await page.locator('#library-panel [data-close]').click();
+  await ask(page,'Atlas battery calibration');await awaitAnswer(page,'QUOTES CHECKED');
+  assert.match(await page.locator('.answer').last().innerText(),/Answer from evidence \[1\]/);
+  await page.locator('.citation-row button').last().click();assert.match(await page.locator('#citation-quote').innerText(),/Matched model quote/);await page.locator('#citation-panel [data-close]').click();
+  await ask(page,'fabricated battery');await awaitAnswer(page,'EXTRACTIVE FALLBACK');
+  assert.match(await page.locator('.answer').last().innerText(),/original evidence/);
+  const before=traffic.filter(t=>t.url==='/api/chat').length;
+  await ask(page,'Who invented gyroscope?');await awaitAnswer(page,'NO EVIDENCE');
+  assert.equal(traffic.filter(t=>t.url==='/api/chat').length,before);
+  finish(env);
+ }finally{await page.close();}
+});
+test('real hybrid UI indexes once, retrieves semantic-only match and exposes diagnostics',async()=>{
+ const env=await ready(),{page}=env;
+ try{
+  await lib(page,[sample,txt('printer.txt','The laser printer uses cyan toner.')]);await page.locator('#library-panel [data-close]').click();
+  await page.locator('#model-button').click();await page.locator('#generation-model').selectOption('');await page.locator('#embedding-model').selectOption(embed.name);await page.locator('#ollama-panel [data-close]').click();
+  const start=traffic.filter(t=>t.url==='/api/embed').length;
+  await ask(page,'recharge');await awaitAnswer(page,'EXTRACTIVE EVIDENCE');
+  assert.match(await page.locator('.citation-row').last().innerText(),/handbook.txt/);
+  await page.locator('.show-trace').last().click();assert.match(await page.locator('#diagnostics').innerText(),/Hybrid BM25 \+ semantic/);await page.locator('#analytics-panel [data-close]').click();
+  const first=traffic.filter(t=>t.url==='/api/embed').length;assert.equal(first-start,2);
+  await ask(page,'Atlas');await awaitAnswer(page,'EXTRACTIVE EVIDENCE');assert.equal(traffic.filter(t=>t.url==='/api/embed').length-first,1);
+  finish(env);
+ }finally{await page.close();}
+});
+test('cloud is opt-in per query, decline produces local evidence without cloud call',async()=>{
+ const env=await ready(),{page}=env;
+ try{
+  await lib(page,[sample]);await page.locator('#library-panel [data-close]').click();
+  await page.locator('#model-button').click();await page.locator('#generation-model').selectOption(cloud.name);await page.locator('#ollama-panel [data-close]').click();
+  const before=traffic.filter(t=>t.data?.model===cloud.name).length;
+  await ask(page,'Atlas battery');await page.getByRole('button',{name:'Use local evidence'}).click();await awaitAnswer(page,'LOCAL EVIDENCE');
+  assert.equal(traffic.filter(t=>t.data?.model===cloud.name).length,before);
+  await ask(page,'Atlas battery');await page.getByRole('button',{name:'Allow this question'}).click();await awaitAnswer(page,'CLOUD · QUOTES CHECKED');
+  assert.equal(traffic.filter(t=>t.data?.model===cloud.name).length,before+1);
+  finish(env);
+ }finally{await page.close();}
+});
+test('mobile layout keeps source and diagnostics controls, export and new conversation work',async()=>{
+ const env=await ready({viewport:{width:390,height:844},isMobile:true,hasTouch:true});const {page}=env;
+ try{
+  assert.ok(await page.locator('#mobile-library').isVisible());assert.ok(await page.locator('#mobile-diagnostics').isVisible());
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  await page.locator('#mobile-library').click();await page.locator('#file-input').setInputFiles([sample]);await page.waitForFunction(()=>/1 added/.test(document.querySelector('#ingest-status').textContent));
+  await page.locator('#library-panel [data-close]').click();await selectExtractive(page);
+  await ask(page,'Atlas battery');await awaitAnswer(page,'EXTRACTIVE EVIDENCE');
+  const downloadPromise=page.waitForEvent('download');await page.locator('#export-chat').click();const download=await downloadPromise;
+  const path=await download.path(),report=JSON.parse(readFileSync(path,'utf8'));assert.equal(report.conversation.length,1);assert.equal(report.conversation[0].evidence[0].name,'handbook.txt');
+  await page.locator('#mobile-new').click();assert.ok(await page.locator('#hero').isVisible());assert.equal(await page.locator('#mobile-count').innerText(),'1');
+  finish(env);
+ }finally{await page.close();}
+});
+test('user can stop generation without stale model answer appearing',async()=>{
+ const env=await ready(),{page}=env;
+ try{
+  await lib(page,[sample]);await page.locator('#library-panel [data-close]').click();
+  await ask(page,'slow battery');await page.getByText('Generating from 1 passages…').waitFor();
+  await page.locator('#stop').click();await awaitAnswer(page,'STOPPED');
+  assert.match(await page.locator('.answer').last().innerText(),/Question stopped/);finish(env);
+ }finally{await page.close();}
+});
