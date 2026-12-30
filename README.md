@@ -4,37 +4,48 @@ A local-first, inspectable Retrieval-Augmented Generation workspace, built for s
 
 ## Quick start
 
-Requires Node.js 22.13+ (or Node 24+).
+Install [Node.js](https://nodejs.org/) 24 or newer (recommended), or Node 22.13+ in the 22.x release line, with npm. Works from a local terminal on macOS, Windows or Linux; model downloads and OCR setup are optional. Internet is needed for the first dependency installation. No account or paid API is required for keyword search.
+
+**Get the source:** clone using Git, or open [the repository](https://github.com/ranbircgc/RAG-Project), select **Code > Download ZIP**, extract it, and open a terminal in the extracted folder (normally `RAG-Project-main`). If you use Git:
 
 ```bash
 git clone https://github.com/ranbircgc/RAG-Project.git
 cd RAG-Project
+```
+
+From that project folder, run these commands in Terminal, PowerShell or Command Prompt:
+
+```bash
 npm ci --omit=dev
 npm start
 ```
 
-Open **http://127.0.0.1:3000**. Do not open `index.html` directly. Use the **Knowledge library** to upload files or folders, and select the relevant sources. Ask a question or request a sampled overview. Click a citation to inspect its verbatim source passage and PDF page number; open **Diagnostics** to see the retrieval route, scores, timings and answer status. The browser also exports a JSON conversation/evidence report explicitly on request.
+If PowerShell blocks the npm script, use `npm.cmd ci --omit=dev` and `npm.cmd start` instead. Leave the terminal running, then open **http://127.0.0.1:3000**. Press Ctrl+C in the terminal to stop the server. Do not open `index.html` directly. Use the **Knowledge library** to upload files or folders, and select the relevant sources. Ask a question or request a sampled overview. Click a citation to inspect its verbatim source passage and PDF page number; open **Diagnostics** to see the retrieval route, scores, timings and answer status. The browser also exports a JSON conversation/evidence report explicitly on request.
+
+**Try without Ollama:** save a text file called `sample.txt` containing `The inspection takes 27 hours.` Upload it using **Add documents**, select **Extractive only** if a model is detected, and ask `How long does the inspection take?` The response contains the quoted source passage and a clickable file citation. This is actual keyword retrieval, not a generated answer. Refreshing or closing the app clears this session-only library.
+
+**Check startup:** open `http://127.0.0.1:3000/api/health` in the browser; it should show `{"status":"ok"}`. If Ollama is not installed, the model selector will use extractive search; an unavailable Ollama model catalog is expected, not a failed app. For an occupied port, see the alternative-port instructions below.
 
 ### Local OCR for scans, images and handwritten notes
 
 Upload PNG, JPG/JPEG, WebP or BMP images, image-only scanned PDFs, or ordinary PDFs. RAG Studio first reads the embedded text layer; pages with no visible text are rendered locally and recognized automatically. Enable **Also OCR every PDF page** before uploading mixed PDFs (for instance, printed forms with handwritten annotations); remove and re-add an already indexed file to change that option. The library reports page OCR progress, warnings and estimated recognition confidence, and **Stop import** cancels an ongoing scan or batch without losing files already indexed. The in-progress file is not added; retry it when ready. Some native file decoding may finish before cancellation completes. Citations identify the OCR engine and original page. The app never invents text to fill gaps in OCR. Verify handwriting, numeric values, tables and low-confidence text against the original.
 
 - macOS: uses [Apple Vision text recognition](https://developer.apple.com/documentation/vision/vnrecognizetextrequest) locally, including clear handwritten text. Install Xcode Command Line Tools once if needed (xcode-select --install); the small native helper is compiled into an OS temporary directory, and image bytes are streamed in memory. No paid service or Ollama is required.
-- Linux / Windows: optional Tesseract CLI on PATH with English language data. This fallback is designed primarily for printed text and is not reliable for handwriting. Native PDFs and other supported document formats still work without either OCR engine.
+- Linux / Windows: optional [Tesseract CLI](https://tesseract-ocr.github.io/tessdoc/Installation) on PATH with English language data. On Debian/Ubuntu, install the `tesseract-ocr` and `tesseract-ocr-eng` packages; on Windows follow the linked installer guidance and add the executable directory to PATH. Confirm `tesseract --version` and `tesseract --list-langs` (must include `eng`). This fallback is designed primarily for printed text and is not reliable for handwriting. Native PDFs and other supported document formats still work without either OCR engine.
 - OCR uploads only a rasterized page or image to the loopback server on the same device; no images are sent to cloud models. Optional cloud text generation still requires per-question approval. OCR does not support arbitrary diagrams, math notation or document-layout understanding.
 
 ### Optional local AI
 
-Install [Ollama](https://ollama.com/) and choose models appropriate for your RAM. Models and their downloads are managed by you, not RAG Studio.
+Install [Ollama](https://docs.ollama.com/quickstart) and choose models appropriate for your RAM. Models and their downloads are managed by you, not RAG Studio. Open the Ollama desktop app on macOS/Windows, or start its local server if it is not already running. On Linux this can be done with `ollama serve` in a dedicated terminal; leave it running.
 
 ```bash
-# Start Ollama if it is not already running.
-ollama serve
-
-# In another terminal:
-ollama pull qwen3:8b
+# In a separate terminal, after Ollama is running:
+ollama pull qwen3:1.7b
 ollama pull nomic-embed-text
+ollama list
 ```
+
+For larger-memory systems, `qwen3:8b` is another option; model downloads and runtime memory use are separate requirements.
 
 Open the model settings in RAG Studio and **Refresh models**. Choose a locally installed chat model for generated answers, or **Extractive only** for immediate source passages. Select a local embedding model (e.g. nomic-embed-text) to enable BM25 + dense retrieval via Reciprocal Rank Fusion. The first query embeds selected passages in batches, and subsequent queries reuse the in-memory index; reselecting a model or changing its digest invalidates the index. You can also enable **Cross-document linked evidence**, an optional lightweight shared-term/identifier graph for finding related supporting passages; it is not equivalent to Microsoft's full GraphRAG entity/community indexing.
 
@@ -79,7 +90,7 @@ npx playwright-core install chromium --only-shell
 npm run test:browser
 ```
 
-Set `CHROMIUM_EXECUTABLE` to an installed Chromium-compatible binary if preferred. The default automated tests use synthetic documents and mocked Ollama HTTP responses; no paid requests or user documents are used. Optional live native OCR test on a machine with a supported engine: npm run test:ocr (uses synthetic printed images, handwriting-style script, hand-lettered strokes, and scanned/mixed PDF fixtures; the handwriting cases require Apple Vision accuracy).
+If the Playwright browser download is blocked by your network, set `CHROMIUM_EXECUTABLE` to an installed Chromium-compatible executable and rerun the browser tests. On macOS/Linux, use `CHROMIUM_EXECUTABLE="/path/to/chrome" npm run test:browser`; in PowerShell, use `$env:CHROMIUM_EXECUTABLE="C:\path\to\chrome.exe"` followed by `npm run test:browser`. The default automated tests use synthetic documents and mocked Ollama HTTP responses; no paid requests or user documents are used. Optional live native OCR test on a machine with a supported engine: npm run test:ocr (uses synthetic printed images, handwriting-style script, hand-lettered strokes, and scanned/mixed PDF fixtures; the handwriting cases require Apple Vision accuracy).
 
 Optional real-model verification (local Ollama must already be running, with the named models installed):
 
@@ -93,4 +104,10 @@ The smoke test refuses non-local model tags and uses only fictional documents. S
 
 The benchmark is small and transparent, not a general RAG accuracy claim. On 10 fictional relevant-query and 5 irrelevant-query examples, v2 BM25 hits 10/10 top-1 vs the previous scorer's 8/10, and abstains correctly on 5/5 absent queries vs 0/5 before.
 
-`RAG_PORT=3001 npm start` selects an alternative loopback port when 3000 is occupied.
+When port 3000 is occupied, choose another loopback port and open the matching URL:
+
+- macOS/Linux: `RAG_PORT=3001 npm start`
+- Windows PowerShell: `$env:RAG_PORT="3001"; npm start`
+- Windows Command Prompt: `set RAG_PORT=3001&& npm start`
+
+Then open `http://127.0.0.1:3001`. Keep the server bound to loopback; do not expose it publicly. If npm reports an unsupported engine, use a supported Node release and rerun `npm ci`. If OCR is unavailable, verify the local OCR engine and English language data, or continue using native-text documents.
