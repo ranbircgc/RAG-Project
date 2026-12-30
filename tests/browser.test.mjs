@@ -198,3 +198,44 @@ test('editorial theme keeps readable palette, visible focus and bounded layout',
   finish(env);
  }finally{await page.close();}
 });
+
+test('stop import cancels active OCR, retains completed files and permits retry',async()=>{
+ let started=false,aborted=false,calls=0;
+ const isolated=createRagServer({upstream:await listenAlias(),ocr:async(_bytes,signal)=>{
+  calls++;if(calls>1)return {text:'Neptune inspection requires 27 hours.',confidence:.93,engine:'Test OCR'};
+  started=true;
+  return new Promise((resolve,reject)=>{const timer=setTimeout(()=>resolve({text:'Should not be indexed',confidence:.93,engine:'Test OCR'}),5000);
+    signal.addEventListener('abort',()=>{aborted=true;clearTimeout(timer);reject(Error('cancelled'));},{once:true});});
+ }}),url=await listen(isolated),page=await browser.newPage();
+ try{
+  await page.goto(url);await page.waitForFunction(()=>!document.querySelector('#send').disabled);
+  const data=await page.evaluate(()=>{const c=document.createElement('canvas');c.width=800;c.height=250;const ctx=c.getContext('2d');ctx.fillStyle='white';ctx.fillRect(0,0,c.width,c.height);ctx.font='35px sans-serif';ctx.fillStyle='black';ctx.fillText('Neptune inspection requires 27 hours.',12,55);return c.toDataURL('image/jpeg').split(',')[1]});
+  const scan={name:'scan.pdf',mimeType:'application/pdf',buffer:scannedPdfFixture(Buffer.from(data,'base64'))};
+  await page.locator('#hero-upload').click();
+  await page.locator('#file-input').setInputFiles([sample,scan,txt('unstarted.txt','Unstarted file should not be indexed.')]);
+  for(let i=0;i<100&&!started;i++)await new Promise(r=>setTimeout(r,30));assert.ok(started);
+  await page.locator('#cancel-ingest').click();
+  await page.waitForFunction(()=>document.querySelector('#ingest-status').textContent.includes('Import stopped. 1 added'));
+  assert.equal(await page.locator('#source-list .source').count(),1);
+  assert.match(await page.locator('#source-list').innerText(),/handbook.txt/);
+  for(let i=0;i<100&&!aborted;i++)await new Promise(r=>setTimeout(r,20));assert.ok(aborted,'OCR server should see abort');
+  assert.equal(await page.locator('#ingest-errors li').count(),0);
+  await page.locator('#file-input').setInputFiles([scan]);
+  await page.waitForFunction(()=>document.querySelector('#ingest-status').textContent==='1 added.');
+  assert.equal(await page.locator('#source-list .source').count(),2);
+  assert.equal(calls,2);
+ }finally{await page.close();await close(isolated);}
+});
+
+test('source checkbox retains keyboard focus when toggled',async()=>{
+ const env=await ready(),{page}=env;
+ try{
+  await lib(page,[sample,txt('schedule.txt','Orion launches in October.')]);
+  const first=page.getByRole('checkbox',{name:'Include handbook.txt'});await first.focus();
+  await page.keyboard.press('Space');assert.equal(await first.isChecked(),false);
+  assert.equal(await first.evaluate(x=>document.activeElement===x),true);
+  await page.keyboard.press('Space');assert.equal(await first.isChecked(),true);
+  assert.equal(await first.evaluate(x=>document.activeElement===x),true);
+  finish(env);
+ }finally{await page.close();}
+});

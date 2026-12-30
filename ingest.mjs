@@ -29,17 +29,20 @@ function canvasFor(width,height,scale=1){
   const c=document.createElement('canvas');c.width=Math.max(1,Math.floor(width*scale));c.height=Math.max(1,Math.floor(height*scale));
   return c;
 }
-async function ocrCanvas(canvas){
+async function ocrCanvas(canvas,signal){
+  signal?.throwIfAborted();
   const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
   if(!blob)throw Error('Could not prepare image for OCR');
   const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort(),125_000);
+  const abort=()=>ctl.abort(signal.reason);signal?.addEventListener('abort',abort,{once:true});
   try{
+    signal?.throwIfAborted();
     const response=await fetch('/api/ocr',{method:'POST',headers:{'Content-Type':'image/png','X-RAG-Request':'1'},body:blob,signal:ctl.signal,cache:'no-store'});
     const result=await response.json().catch(()=>({}));
     if(!response.ok)throw Error(result.error||'Local OCR failed');
     if(typeof result.text!=='string')throw Error('Invalid OCR response');
     return {text:result.text,ocr:true,confidence:result.confidence??null,engine:result.engine};
-  }finally{clearTimeout(timer);canvas.width=canvas.height=1;}
+  }finally{clearTimeout(timer);signal?.removeEventListener('abort',abort);canvas.width=canvas.height=1;}
 }
 function mergeText(native,recognized){
   if(!native.trim())return recognized;
@@ -48,24 +51,29 @@ function mergeText(native,recognized){
   const extra=recognized.split(/\r?\n/).filter(line=>norm(line)&&!base.includes(norm(line)));
   return extra.length?native+'\n'+extra.join('\n'):native;
 }
-export async function extractFile(file,{ocrAll=false,onProgress=()=>{}}={}) {
+export async function extractFile(file,{ocrAll=false,signal,onProgress=()=>{}}={}) {
+  signal?.throwIfAborted();
   if(file.size>LIMITS.fileBytes)throw Error('File exceeds 25 MB limit');
   const ext=file.name.split('.').pop().toLowerCase();
   let pages=[];
   if(ext==='pdf'){
     pdfPromise??=import('/vendor/pdf.mjs').catch(e=>{pdfPromise=null;throw e;});
-    const pdfjs=await pdfPromise;
+    const pdfjs=await pdfPromise;signal?.throwIfAborted();
     pdfjs.GlobalWorkerOptions.workerSrc='/vendor/pdf.worker.mjs';
     const loading=pdfjs.getDocument({data:new Uint8Array(await file.arrayBuffer()),isEvalSupported:false,
       cMapUrl:'/vendor/cmaps/',cMapPacked:true,standardFontDataUrl:'/vendor/standard_fonts/',wasmUrl:'/vendor/wasm/',iccUrl:'/vendor/iccs/',
       disableFontFace:true});
-    loading.onPassword=()=>{loading.destroy().catch(()=>{});};
+    let destroying;const destroy=()=>destroying??=loading.destroy().catch(()=>{});
+    loading.onPassword=()=>{destroy();};
+    const abort=()=>{destroy();};signal?.addEventListener('abort',abort,{once:true});
     try {
-      const pdf=await loading.promise;
+      signal?.throwIfAborted();
+      const pdf=await loading.promise;signal?.throwIfAborted();
       if(pdf.numPages>LIMITS.pageLimit)throw Error('PDF exceeds 250 pages; split it first');
       let chars=0;
       for(let page=1;page<=pdf.numPages;page++){
-        const p=await pdf.getPage(page),content=await p.getTextContent();
+        signal?.throwIfAborted();
+        const p=await pdf.getPage(page),content=await p.getTextContent();signal?.throwIfAborted();
         const text=content.items.map(x=>x.str||'').join(' ');
         let extracted={page,text};
         if(ocrAll||!text.trim()){
@@ -76,25 +84,26 @@ export async function extractFile(file,{ocrAll=false,onProgress=()=>{}}={}) {
           const canvas=canvasFor(viewport.width,viewport.height);
           try{
             await p.render({canvas,canvasContext:canvas.getContext('2d'),viewport}).promise;
-            const result=await ocrCanvas(canvas);
+            const result=await ocrCanvas(canvas,signal);
             extracted={page,...result,text:mergeText(text,result.text),ocrWarning:!result.text.trim()?'No text recognized':Number.isFinite(result.confidence)&&result.confidence<.65?'Low OCR confidence; verify against original':null};
           }catch(e){
+            signal?.throwIfAborted();
             extracted={page,text,ocrWarning:'OCR unavailable for page '+page+': '+e.message};
           }finally{canvas.width=canvas.height=1;}
         }
         if((chars+=extracted.text.length)>LIMITS.textChars)throw Error('Extracted text too large');
         pages.push(extracted);p.cleanup();
       }
-    }finally{await loading.destroy().catch(()=>{});}
+    }finally{signal?.removeEventListener('abort',abort);await destroy();}
     if(!pages.some(p=>p.text.trim()))throw Error(pages.find(p=>p.ocrWarning?.startsWith('OCR unavailable'))?.ocrWarning||'No readable text found by OCR; try a clearer scan.');
   } else if(imageExt.has(ext)){
     onProgress('Recognizing image text locally…');
     let bitmap;
     try{
-      bitmap=await createImageBitmap(file);
+      bitmap=await createImageBitmap(file);signal?.throwIfAborted();
       const canvas=canvasFor(bitmap.width,bitmap.height,boundedScale(bitmap.width,bitmap.height));
       const ctx=canvas.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(bitmap,0,0,canvas.width,canvas.height);
-      const result=await ocrCanvas(canvas);pages=[{page:null,image:true,...result,ocrWarning:Number.isFinite(result.confidence)&&result.confidence<.65?'Low OCR confidence; verify against original':null}];
+      const result=await ocrCanvas(canvas,signal);pages=[{page:null,image:true,...result,ocrWarning:Number.isFinite(result.confidence)&&result.confidence<.65?'Low OCR confidence; verify against original':null}];
     }finally{bitmap?.close();}
   } else if(ext==='docx'){
     mammothPromise??=new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='/vendor/mammoth.js';s.onload=()=>window.mammoth?resolve(window.mammoth):reject(Error('DOCX reader unavailable'));s.onerror=()=>reject(Error('DOCX reader unavailable'));document.head.append(s);}).catch(e=>{mammothPromise=null;throw e;});
@@ -108,6 +117,7 @@ export async function extractFile(file,{ocrAll=false,onProgress=()=>{}}={}) {
     if(text.includes('\u0000'))throw Error('Binary content cannot be indexed as text');
     pages=[{page:null,text}];
   } else throw Error('Unsupported file type (try PDF, PNG, JPEG, WebP, BMP, DOCX, TXT, Markdown, CSV or code)');
+  signal?.throwIfAborted();
   if(!pages.some(p=>p.text.trim()))throw Error('No readable text found');
   if(pages.reduce((s,p)=>s+p.text.length,0)>LIMITS.textChars)throw Error('Extracted text too large; split the file');
   return pages;

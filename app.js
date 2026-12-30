@@ -2,7 +2,7 @@ import {LIMITS,makeChunks,wordCount,retrieve,validateAnswer,isOverview} from './
 import {extractFile,filesFromDrop} from './ingest.mjs';
 const $=s=>document.querySelector(s);
 const el=(tag,cls,text)=>{const x=document.createElement(tag);if(cls)x.className=cls;if(text!==undefined)x.textContent=text;return x;};
-const state={docs:[],chunks:[],models:[],generation:'',embedding:'',embedKey:'',vectors:new Map(),online:false,operation:null,ingesting:false,detecting:false,trace:null,history:[],previous:null,sequence:0};
+const state={docs:[],chunks:[],models:[],generation:'',embedding:'',embedKey:'',vectors:new Map(),online:false,operation:null,ingesting:false,ingestController:null,detecting:false,trace:null,history:[],previous:null,sequence:0};
 const dialogs=new Map([...document.querySelectorAll('dialog')].map(x=>[x.id,x]));
 const open=id=>{const d=dialogs.get(id);if(!d.open)d.showModal();};
 for(const b of document.querySelectorAll('[data-close]'))b.onclick=()=>dialogs.get(b.dataset.close).close();
@@ -31,8 +31,8 @@ function renderSources(){
   if(!docs.length)list.append(el('p','empty','Upload files or a folder to begin.'));
   for(const d of docs){
     const box=el('div','source'),badge=el('span','file-badge',d.name.split('.').pop().slice(0,5).toUpperCase()),label=el('label'),check=el('input');
-    check.type='checkbox';check.checked=d.selected;check.disabled=!!state.operation||state.ingesting;check.setAttribute('aria-label','Include '+d.name);
-    check.onchange=()=>{d.selected=check.checked;renderSources();};
+    check.type='checkbox';check.dataset.docId=d.id;check.checked=d.selected;check.disabled=!!state.operation||state.ingesting;check.setAttribute('aria-label','Include '+d.name);
+    check.onchange=()=>{const wasFocused=document.activeElement===check;d.selected=check.checked;renderSources();if(wasFocused)list.querySelector('input[data-doc-id='+d.id+']')?.focus();};
     const content=el('div');content.append(el('b','',d.name),el('small','',d.words.toLocaleString()+' words · '+d.count+' passages'+(d.pages?(' · '+d.pages+' pages'):'')+(d.ocrPages?' · OCR '+d.ocrPages+(d.ocrConfidence!==null?' ('+Math.round(d.ocrConfidence*100)+'% confidence)':''):'')+(d.ocrWarnings?' · '+d.ocrWarnings+' OCR warnings':'')));
     label.append(check,content);
     const remove=el('button','remove-doc','×');remove.type='button';remove.disabled=check.disabled;remove.setAttribute('aria-label','Remove '+d.name);
@@ -46,6 +46,7 @@ function setLocked(){
   const busy=!!state.operation,locked=busy||state.ingesting;
   for(const id of ['file-input','folder-input','ocr-all','generation-model','embedding-model','top-k','linked-evidence'])$('#'+id).disabled=locked;
   $('#refresh-models').disabled=locked||state.detecting;
+  $('#cancel-ingest').hidden=!state.ingesting;$('#cancel-ingest').disabled=!!state.ingestController?.signal.aborted;
   $('#send').disabled=locked||state.detecting;$('#send').hidden=busy;$('#stop').hidden=!busy;
   $('#new-chat').disabled=state.ingesting;$('#mobile-new').disabled=state.ingesting;
   $('#followup').disabled=busy||!state.previous;$('#export-chat').disabled=busy||!state.history.length;
@@ -90,21 +91,25 @@ async function detectModels(initial=false){
 }
 $('#generation-model').onchange=e=>{state.generation=e.target.value;renderPrivacy();};
 $('#embedding-model').onchange=e=>{state.embedding=e.target.value;state.embedKey='';state.vectors.clear();$('#embed-status').textContent=state.embedding?'Selected model will index selected documents locally on the next question.':'Keyword search works without any AI model. Optional: ollama pull nomic-embed-text.';};
+$('#cancel-ingest').onclick=()=>{state.ingestController?.abort();$('#cancel-ingest').disabled=true;$('#ingest-status').textContent='Stopping import…';};
 async function addFiles(input){
   if(state.ingesting||state.operation)return;
-  state.ingesting=true;setLocked();
+  state.ingesting=true;const ctl=new AbortController();state.ingestController=ctl;setLocked();
   const failures=$('#ingest-errors');failures.replaceChildren();let added=0,skipped=0;
   try{
     for(const item of input){
+      if(ctl.signal.aborted)break;
       const file=item.file||item,name=String(item.name||file.webkitRelativePath||file.name).slice(0,350);
       $('#ingest-status').textContent='Reading '+name+'…';
       try{
         if(state.docs.length>=LIMITS.files)throw Error('Library file limit reached');
         if(file.size>LIMITS.fileBytes)throw Error('File exceeds 25 MB limit');
-        const bytes=await file.arrayBuffer();
+        const bytes=await file.arrayBuffer();ctl.signal.throwIfAborted();
         const hash=[...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(b=>b.toString(16).padStart(2,'0')).join('');
+        ctl.signal.throwIfAborted();
         if(state.docs.some(d=>d.hash===hash)){skipped++;continue;}
-        const pages=await extractFile(file,{ocrAll:$('#ocr-all').checked,onProgress:progress=>{$('#ingest-status').textContent=name+': '+progress;}});
+        const pages=await extractFile(file,{ocrAll:$('#ocr-all').checked,signal:ctl.signal,onProgress:progress=>{if(!ctl.signal.aborted)$('#ingest-status').textContent=name+': '+progress;}});
+        ctl.signal.throwIfAborted();
         const ocrPages=pages.filter(p=>p.ocr),confidences=ocrPages.map(p=>p.confidence).filter(Number.isFinite);
         const id='d'+(++state.sequence),doc={id,name,hash,selected:true,words:pages.reduce((a,p)=>a+wordCount(p.text),0),pages:pages[0]?.page?pages.length:0,ocrPages:ocrPages.length,ocrConfidence:confidences.length?confidences.reduce((a,b)=>a+b,0)/confidences.length:null,ocrWarnings:pages.filter(p=>p.ocrWarning).length};
         const chunks=makeChunks(pages,doc);
@@ -112,11 +117,11 @@ async function addFiles(input){
         if(state.chunks.length+chunks.length>LIMITS.chunks)throw Error('Library passage limit reached; use a smaller file or remove a source');
         doc.count=chunks.length;for(const p of pages.filter(x=>x.ocrWarning))failures.append(el('li','',name+(p.page?' page '+p.page:'')+': '+p.ocrWarning));state.docs.push(doc);state.chunks.push(...chunks);added++;
         renderSources();
-      }catch(e){failures.append(el('li','',name+': '+(e.message||'Could not read file')));}
+      }catch(e){if(ctl.signal.aborted)break;failures.append(el('li','',name+': '+(e.message||'Could not read file')));}
       if(failures.childElementCount>=60){failures.append(el('li','','Stopped after 60 file errors.'));break;}
     }
   }finally{
-    state.ingesting=false;$('#ingest-status').textContent=added+' added'+(skipped?', '+skipped+' identical files skipped':'')+'.';
+    state.ingesting=false;state.ingestController=null;$('#ingest-status').textContent=(ctl.signal.aborted?'Import stopped. ':'')+added+' added'+(skipped?', '+skipped+' identical files skipped':'')+'.';
     if(failures.childElementCount)$('#ingest-status').textContent+=' Some files or pages had warnings; see details.';
     $('#file-input').value='';$('#folder-input').value='';setLocked();
   }
