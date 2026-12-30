@@ -61,7 +61,7 @@ Local files (on-device)
 - True no-match abstention for zero lexical/eligible semantic candidates. Broad summaries use a **bounded sample**, not all pages.
 - The model must produce answer JSON with source IDs and exact supporting quotes. If validation fails, only original evidence is shown. This checks references, **not factual entailment or every model claim**.
 - Loopback-only service, explicit same-origin/API route allowlist, no destructive Ollama routes, constrained request/response sizes, timeouts, stop control and no tool execution or web search.
-- Mobile-responsive keyboard-accessible interface, visible privacy mode, source scope, previous-question context opt-in, retrieval diagnostics, source inspections, exports.
+- Mobile-responsive keyboard-accessible interface with an editorial paper-and-ink palette, local serif display type and readable sans-serif controls. Visible privacy mode, source scope, previous-question context opt-in, retrieval diagnostics, source inspections, exports.
 
 ## Privacy and limitations
 

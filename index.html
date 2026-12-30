@@ -1,15 +1,15 @@
 <!doctype html>
 <html lang="en">
-<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#111914"><meta name="description" content="Local-first research assistant with inspectable evidence."><title>RAG Studio · Your private research vault</title><link rel="stylesheet" href="/styles.css"></head>
+<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#18243a"><meta name="description" content="Local-first research assistant with inspectable evidence."><title>RAG Studio · Your private research vault</title><link rel="stylesheet" href="/styles.css"></head>
 <body>
   <div class="app-shell">
     <aside class="sidebar">
-      <a class="brand" href="/" aria-label="RAG Studio home"><span class="brand-mark" aria-hidden="true">R</span><span>RAG Studio<small>LOCAL RESEARCH WORKSPACE</small></span></a>
+      <a class="brand" href="/" aria-label="RAG Studio home"><span class="brand-mark"><svg viewBox="0 0 40 40" fill="none" aria-hidden="true"><rect x="4" y="4" width="32" height="32" rx="8" fill="currentColor"/><path d="M13 11h9a5 5 0 0 1 0 10h-8v8m6-8 8 8" stroke="white" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M28 10v5m-2.5-2.5h5" stroke="#aabcfb" stroke-width="1.4" stroke-linecap="round"/></svg></span><span>RAG Studio<small>LOCAL RESEARCH WORKSPACE</small></span></a>
       <button id="new-chat" class="button new-chat"><span aria-hidden="true">＋</span> New conversation</button>
-      <nav aria-label="Workspace">
-        <button class="nav-item active" id="focus-chat">Ask your knowledge</button>
-        <button class="nav-item" id="focus-library">Knowledge library <span id="doc-count">0</span></button>
-        <button class="nav-item" id="focus-analytics">Retrieval diagnostics</button>
+      <p class="nav-heading">WORKSPACE</p><nav aria-label="Workspace">
+        <button class="nav-item active" id="focus-chat"><svg class="nav-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M15.8 4H4.2A1.7 1.7 0 0 0 2.5 5.7v7.1a1.7 1.7 0 0 0 1.7 1.7h2.1v2.7l4-2.7h5.5a1.7 1.7 0 0 0 1.7-1.7V5.7A1.7 1.7 0 0 0 15.8 4Z"/><path d="M6 8h8M6 11h5"/></svg>Ask your knowledge</button>
+        <button class="nav-item" id="focus-library"><svg class="nav-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="3" y="3.5" width="4" height="13" rx=".7"/><rect x="7" y="3.5" width="4" height="13" rx=".7"/><path d="m12 4.5 3.6-.8 2.7 12-3.6.8Z"/></svg>Knowledge library <span id="doc-count">0</span></button>
+        <button class="nav-item" id="focus-analytics"><svg class="nav-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M3 3v14h14M5.5 13l4-4 3 2 4-6"/><circle cx="9.5" cy="9" r="1"/></svg>Retrieval diagnostics</button>
       </nav>
       <section class="sidebar-bottom">
         <div class="status-card"><span class="status-dot" id="status-dot"></span><div><strong id="sidebar-mode">Local retrieval</strong><small id="sidebar-status">Checking Ollama…</small></div></div>
@@ -20,16 +20,16 @@
       <header class="topbar"><div><div class="crumb">Workspace <span>/</span> Research vault</div><h2 class="page-title">Ask your knowledge</h2></div><div class="top-actions"><button class="button mobile-library" id="mobile-library">Sources <span id="mobile-count">0</span></button><button class="button mobile-new" id="mobile-new">New</button><button class="button mobile-diagnostics" id="mobile-diagnostics">Diagnostics</button><button class="button" id="export-chat">Export <span aria-hidden="true">↓</span></button></div></header>
       <section class="chat-area" id="chat-area" aria-label="Conversation">
         <div class="hero" id="hero">
-          <p class="eyebrow"><span class="status-dot"></span> YOUR LOCAL-FIRST KNOWLEDGE COPILOT</p>
+          <p class="eyebrow"><span class="status-dot"></span> YOUR PRIVATE RESEARCH DESK</p>
           <h1>Find answers.<br><span>See the evidence.</span></h1>
           <p class="hero-copy">Upload your documents and ask questions using keyword and optional semantic retrieval. Inspect every source, page and quoted passage.</p>
           <div class="hero-actions"><button id="hero-upload" class="primary">Add documents</button><span id="hero-status">No sources indexed yet</span></div>
-          <div class="prompt-grid">
+          <p class="section-caption">START WITH A QUESTION</p><div class="prompt-grid">
             <button class="suggestion" data-query="Summarize my documents"><span class="card-number">01</span><strong>Explore your library</strong><small>Sample relevant passages across sources.</small></button>
             <button class="suggestion" data-query="What are the key findings in my documents?"><span class="card-number">02</span><strong>Find key insights</strong><small>Get a bounded, cited overview.</small></button>
             <button class="suggestion" data-query="What decisions and action items are mentioned?"><span class="card-number">03</span><strong>Extract action items</strong><small>Surface decisions supported by evidence.</small></button>
           </div>
-          <div class="pipeline"><span>Documents</span><b>→</b><span>Passages</span><b>→</b><span>Retrieval</span><b>→</b><span>Quoted evidence</span></div>
+          <div class="pipeline"><span class="pipeline-label">HOW IT WORKS</span><span>Documents</span><b>→</b><span>Passages</span><b>→</b><span>Retrieval</span><b>→</b><span>Quoted evidence</span></div>
         </div>
         <div class="messages" id="messages" aria-live="polite"></div>
       </section>

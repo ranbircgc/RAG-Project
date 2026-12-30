@@ -178,3 +178,23 @@ test('OCR image and scanned PDF produce searchable evidence with OCR provenance'
  }finally{await page.close();await close(isolated);}
 });
 function listenAlias(){return Promise.resolve('http://127.0.0.1:'+mock.address().port);}
+
+// Guard the local editorial theme against contrast and responsive regressions.
+test('editorial theme keeps readable palette, visible focus and bounded layout',async()=>{
+ const env=await ready({viewport:{width:1440,height:900}}),{page}=env;
+ try{
+  const contrast=await page.evaluate(()=>{
+   const color=(selector,property='color')=>getComputedStyle(document.querySelector(selector))[property].match(/\d+(?:\.\d+)?/g).slice(0,3).map(Number);
+   const luminance=rgb=>rgb.map(v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4;}).reduce((n,v,i)=>n+v*[.2126,.7152,.0722][i],0);
+   const ratio=(a,b)=>{const x=luminance(a),y=luminance(b);return (Math.max(x,y)+.05)/(Math.min(x,y)+.05)};
+   return [ratio(color('.hero-copy'),color('body','backgroundColor')),ratio(color('.hero h1 span'),color('body','backgroundColor')),ratio(color('.hero-actions .primary'),color('.hero-actions .primary','backgroundColor')),ratio(color('.sidebar-bottom'),color('.sidebar','backgroundColor'))];
+  });
+  assert.ok(contrast.every(x=>x>=4.5),JSON.stringify(contrast));
+  await page.locator('#hero-upload').focus();const outline=await page.locator('#hero-upload').evaluate(x=>getComputedStyle(x).outlineWidth);assert.equal(outline,'3px');
+  for(const width of [320,390,768,1024,1440]){
+   await page.setViewportSize({width,height:844});
+   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth&&document.querySelector('.chat-area').scrollWidth<=document.querySelector('.chat-area').clientWidth&&document.querySelector('.composer').getBoundingClientRect().right<=innerWidth+1),`horizontal overflow at ${width}`);
+  }
+  finish(env);
+ }finally{await page.close();}
+});

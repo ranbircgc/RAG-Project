@@ -25,7 +25,7 @@ function renderSources(){
   const docs=state.docs,sel=selected().length,count=state.chunks.length;
   $('#doc-count').textContent=docs.length;$('#mobile-count').textContent=docs.length;
   $('#source-summary').textContent=docs.length?sel+' of '+docs.length+' sources · '+count+' passages':'No sources yet';
-  $('#source-button').textContent=docs.length&&sel!==docs.length?sel+' sources selected':'All sources';
+  $('#source-button').textContent=docs.length&&sel!==docs.length?sel+' source'+(sel===1?'':'s')+' selected':'All sources';
   $('#hero-status').textContent=docs.length?sel+' selected · '+count+' indexed passages':'No sources indexed yet';
   const list=$('#source-list');list.replaceChildren();
   if(!docs.length)list.append(el('p','empty','Upload files or a folder to begin.'));
