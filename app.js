@@ -33,7 +33,7 @@ function renderSources(){
     const box=el('div','source'),badge=el('span','file-badge',d.name.split('.').pop().slice(0,5).toUpperCase()),label=el('label'),check=el('input');
     check.type='checkbox';check.checked=d.selected;check.disabled=!!state.operation||state.ingesting;check.setAttribute('aria-label','Include '+d.name);
     check.onchange=()=>{d.selected=check.checked;renderSources();};
-    const content=el('div');content.append(el('b','',d.name),el('small','',d.words.toLocaleString()+' words · '+d.count+' passages'+(d.pages?(' · '+d.pages+' pages'):'')));
+    const content=el('div');content.append(el('b','',d.name),el('small','',d.words.toLocaleString()+' words · '+d.count+' passages'+(d.pages?(' · '+d.pages+' pages'):'')+(d.ocrPages?' · OCR '+d.ocrPages+(d.ocrConfidence!==null?' ('+Math.round(d.ocrConfidence*100)+'% confidence)':''):'')+(d.ocrWarnings?' · '+d.ocrWarnings+' OCR warnings':'')));
     label.append(check,content);
     const remove=el('button','remove-doc','×');remove.type='button';remove.disabled=check.disabled;remove.setAttribute('aria-label','Remove '+d.name);
     remove.onclick=()=>{const ids=new Set(state.chunks.filter(c=>c.docId===d.id).map(c=>c.id));state.docs=state.docs.filter(x=>x!==d);state.chunks=state.chunks.filter(c=>c.docId!==d.id);for(const id of ids)state.vectors.delete(id);renderSources();notify('Source removed from library.');};
@@ -44,7 +44,7 @@ function renderSources(){
 }
 function setLocked(){
   const busy=!!state.operation,locked=busy||state.ingesting;
-  for(const id of ['file-input','folder-input','generation-model','embedding-model','top-k','linked-evidence'])$('#'+id).disabled=locked;
+  for(const id of ['file-input','folder-input','ocr-all','generation-model','embedding-model','top-k','linked-evidence'])$('#'+id).disabled=locked;
   $('#refresh-models').disabled=locked||state.detecting;
   $('#send').disabled=locked||state.detecting;$('#send').hidden=busy;$('#stop').hidden=!busy;
   $('#new-chat').disabled=state.ingesting;$('#mobile-new').disabled=state.ingesting;
@@ -104,19 +104,20 @@ async function addFiles(input){
         const bytes=await file.arrayBuffer();
         const hash=[...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(b=>b.toString(16).padStart(2,'0')).join('');
         if(state.docs.some(d=>d.hash===hash)){skipped++;continue;}
-        const pages=await extractFile(file);
-        const id='d'+(++state.sequence),doc={id,name,hash,selected:true,words:pages.reduce((a,p)=>a+wordCount(p.text),0),pages:pages[0]?.page?pages.length:0};
+        const pages=await extractFile(file,{ocrAll:$('#ocr-all').checked,onProgress:progress=>{$('#ingest-status').textContent=name+': '+progress;}});
+        const ocrPages=pages.filter(p=>p.ocr),confidences=ocrPages.map(p=>p.confidence).filter(Number.isFinite);
+        const id='d'+(++state.sequence),doc={id,name,hash,selected:true,words:pages.reduce((a,p)=>a+wordCount(p.text),0),pages:pages[0]?.page?pages.length:0,ocrPages:ocrPages.length,ocrConfidence:confidences.length?confidences.reduce((a,b)=>a+b,0)/confidences.length:null,ocrWarnings:pages.filter(p=>p.ocrWarning).length};
         const chunks=makeChunks(pages,doc);
         if(!chunks.length)throw Error('No passages to index');
         if(state.chunks.length+chunks.length>LIMITS.chunks)throw Error('Library passage limit reached; use a smaller file or remove a source');
-        doc.count=chunks.length;state.docs.push(doc);state.chunks.push(...chunks);added++;
+        doc.count=chunks.length;for(const p of pages.filter(x=>x.ocrWarning))failures.append(el('li','',name+(p.page?' page '+p.page:'')+': '+p.ocrWarning));state.docs.push(doc);state.chunks.push(...chunks);added++;
         renderSources();
       }catch(e){failures.append(el('li','',name+': '+(e.message||'Could not read file')));}
       if(failures.childElementCount>=60){failures.append(el('li','','Stopped after 60 file errors.'));break;}
     }
   }finally{
     state.ingesting=false;$('#ingest-status').textContent=added+' added'+(skipped?', '+skipped+' identical files skipped':'')+'.';
-    if(failures.childElementCount)$('#ingest-status').textContent+=' Some files were not indexed; see details.';
+    if(failures.childElementCount)$('#ingest-status').textContent+=' Some files or pages had warnings; see details.';
     $('#file-input').value='';$('#folder-input').value='';setLocked();
   }
 }
@@ -141,7 +142,7 @@ async function hybrid(chunks,question,ctl){
 }
 function inspect(hit,quote){
   $('#citation-heading').textContent='['+hit.citation+'] '+hit.name;
-  $('#citation-location').textContent=(hit.page?'PDF page '+hit.page+' · ':'')+'Passage '+hit.number;
+  $('#citation-location').textContent=(hit.page?'PDF page '+hit.page+' · ':'')+'Passage '+hit.number+(hit.ocr?' · OCR '+hit.engine+(Number.isFinite(hit.confidence)?' '+Math.round(hit.confidence*100)+'% confidence':'')+' · Verify against original':'');
   const q=$('#citation-quote');q.hidden=!quote;q.textContent=quote?'Matched model quote: “'+quote+'”':'';
   $('#citation-text').textContent=hit.text;
   const existing=[...dialogs.values()].find(d=>d.open&&d.id!=='citation-panel');if(existing)existing.close();open('citation-panel');
@@ -181,7 +182,7 @@ function finishMessage(card,{answer,hits=[],label,trace,quotes=[]}){
   for(const h of hits){
     const b=el('button','citation');b.type='button';
     const quote=quotes.find(q=>q.id===h.citation)?.quote;
-    b.append(el('b','', '['+h.citation+']'),document.createTextNode(h.name+(h.page?' · p. '+h.page:'')));
+    b.append(el('b','', '['+h.citation+']'),document.createTextNode(h.name+(h.page?' · p. '+h.page:'')+(h.ocr?' · OCR':'')));
     b.onclick=()=>inspect(h,quote);cite.append(b);
   }
   const copy=card.querySelector('.copy-answer');copy.disabled=false;copy.onclick=async()=>{try{await navigator.clipboard.writeText(answer);notify('Answer copied.');}catch{notify('Clipboard unavailable; select and copy the text instead.');}};

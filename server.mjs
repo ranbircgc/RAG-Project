@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { extname, join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { makeRequest, LIMITS } from './engine.mjs';
+import { OCR_MAX_BYTES, validatePng, recognizeImage } from './ocr.mjs';
 
 const root=dirname(fileURLToPath(import.meta.url));
 const mime={'.html':'text/html; charset=utf-8','.mjs':'text/javascript; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.wasm':'application/wasm','.bcmap':'application/octet-stream','.pfb':'application/octet-stream','.ttf':'font/ttf','.icc':'application/octet-stream'};
@@ -56,7 +57,7 @@ function validateChat(payload){
 function validateEmbed(p){
   if(!validateModel(p.model)||!Array.isArray(p.input)||!p.input.length||p.input.length>16||p.input.some(v=>typeof v!=='string'||!v.trim()||v.length>2400))throw new HttpError(400,'Invalid embedding input');
 }
-export function createRagServer({upstream='http://127.0.0.1:11434',timeoutMs=120_000}={}){
+export function createRagServer({upstream='http://127.0.0.1:11434',timeoutMs=120_000,ocr=recognizeImage}={}){
   async function upstreamJson(route,{data,signal,max=2*1024*1024}={}){
     let resp;
     try{resp=await fetch(upstream+route,{method:data?'POST':'GET',headers:data?{'content-type':'application/json'}:undefined,body:data?JSON.stringify(data):undefined,redirect:'error',signal});}
@@ -71,7 +72,7 @@ export function createRagServer({upstream='http://127.0.0.1:11434',timeoutMs=120
     if(!Array.isArray(result.models))throw new HttpError(502,'Invalid model list from Ollama');
     return result.models.slice(0,500).map(classify).filter(Boolean);
   }
-  let active=0;
+  let active=0,ocrActive=false;
   const server=createServer(async(req,res)=>{
     const host=req.headers.host||'', port=server.address()?.port;
     if(![('127.0.0.1:'+port),('localhost:'+port)].includes(host.toLowerCase())){
@@ -83,6 +84,26 @@ export function createRagServer({upstream='http://127.0.0.1:11434',timeoutMs=120
     if(path.startsWith('/api/')){
       if((req.headers.origin&&req.headers.origin!=='http://'+host)||(req.headers['sec-fetch-site']&&!['same-origin','none'].includes(req.headers['sec-fetch-site']))){json(res,403,{error:'Local same-origin requests only'});return;}
       if(path==='/api/health'&&req.method==='GET'){json(res,200,{status:'ok'});return;}
+      if(path==='/api/ocr'){
+        if(req.method!=='POST'){json(res,405,{error:'Method not allowed'});return;}
+        if(req.headers['x-rag-request']!=='1'){json(res,403,{error:'Missing same-origin request header'});return;}
+        if(req.headers['content-type']!=='image/png'){json(res,415,{error:'Expected image/png'});return;}
+        if(Number(req.headers['content-length'])>OCR_MAX_BYTES){json(res,413,{error:'Image exceeds OCR size limit'});return;}
+        if(ocrActive){json(res,429,{error:'OCR busy. Retry after the current page.'});return;}
+        ocrActive=true;const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort(),120_000);
+        res.once('close',()=>ctl.abort());
+        try{
+          const parts=[];let size=0;
+          for await(const chunk of req){size+=chunk.length;if(size>OCR_MAX_BYTES)throw new HttpError(413,'Image exceeds OCR size limit');parts.push(chunk);}
+          const bytes=Buffer.concat(parts);validatePng(bytes);
+          const result=await ocr(bytes,ctl.signal);
+          if(typeof result?.text!=='string'||result.text.length>LIMITS.textChars||typeof result.engine!=='string'||
+            !(result.confidence===null||Number.isFinite(result.confidence)&&result.confidence>=0&&result.confidence<=1))throw new HttpError(502,'Invalid OCR output');
+          json(res,200,{text:result.text,confidence:result.confidence,engine:result.engine});
+        }catch(e){json(res,e.status||500,{error:e.status?e.message:'Local OCR failed; retry with a clearer image'});}
+        finally{clearTimeout(timer);ocrActive=false;}
+        return;
+      }
       if(!['/api/ollama/tags','/api/ollama/chat','/api/ollama/embed'].includes(path)){json(res,404,{error:'Unsupported API route'});return;}
       if(path==='/api/ollama/tags'&&req.method!=='GET'||path!=='/api/ollama/tags'&&req.method!=='POST'){json(res,405,{error:'Method not allowed'});return;}
       if(req.method==='POST'&&req.headers['x-rag-request']!=='1'){json(res,403,{error:'Missing same-origin request header'});return;}

@@ -76,3 +76,21 @@ test('cross-site top-level navigation can load the public UI, but API calls rema
  assert.equal((await fetch(base+'/',{headers:{'sec-fetch-site':'cross-site','sec-fetch-mode':'navigate','sec-fetch-dest':'document'}})).status,200);
  assert.equal((await fetch(base+'/api/ollama/tags',{headers:{'sec-fetch-site':'cross-site'}})).status,403);
 });
+
+test('OCR endpoint enforces method, origin, request header, content type and PNG dimensions',async()=>{
+ const png=Buffer.alloc(33);Buffer.from([137,80,78,71,13,10,26,10]).copy(png);png.writeUInt32BE(13,8);png.write('IHDR',12);png.writeUInt32BE(100,16);png.writeUInt32BE(100,20);
+ let calls=0;const isolated=createRagServer({ocr:async bytes=>{calls++;assert.deepEqual(bytes,png);return {text:'Recognized text',confidence:.92,engine:'Mock OCR'};}}),url=await listen(isolated);
+ try{
+ const send=(data=png,headers={})=>fetch(url+'/api/ocr',{method:'POST',headers:{'content-type':'image/png','x-rag-request':'1',...headers},body:data});
+ assert.equal((await fetch(url+'/api/ocr')).status,405);
+ assert.equal((await send(png,{origin:'https://untrusted.invalid'})).status,403);
+ assert.equal((await send(png,{'x-rag-request':''})).status,403);
+ assert.equal((await send(png,{'content-type':'text/plain'})).status,415);
+ assert.equal((await send(Buffer.from('not png'))).status,400);
+ const huge=Buffer.from(png);huge.writeUInt32BE(10000,16);
+ assert.equal((await send(huge)).status,413);
+ assert.equal(calls,0);
+ const r=await send();assert.equal(r.status,200);assert.deepEqual(await r.json(),{text:'Recognized text',confidence:.92,engine:'Mock OCR'});assert.equal(calls,1);
+ assert.equal((await fetch(url+'/ocr-vision.m')).status,404);
+ }finally{await close(isolated);}
+});

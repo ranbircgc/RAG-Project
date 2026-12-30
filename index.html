@@ -13,7 +13,7 @@
       </nav>
       <section class="sidebar-bottom">
         <div class="status-card"><span class="status-dot" id="status-dot"></span><div><strong id="sidebar-mode">Local retrieval</strong><small id="sidebar-status">Checking Ollama…</small></div></div>
-        <p>Documents stay in this browser. Cloud generation is optional and requires permission per question.</p>
+        <p>Documents stay on this device. Cloud generation is optional and requires permission per question.</p>
       </section>
     </aside>
     <main class="workspace" id="main">
@@ -47,9 +47,9 @@
     </main>
   </div>
   <dialog id="library-panel" class="drawer" aria-labelledby="library-heading"><div class="panel-head"><div><p class="eyebrow">KNOWLEDGE BASE</p><h2 id="library-heading">Your sources</h2></div><button class="button close-panel" data-close="library-panel" aria-label="Close source library">×</button></div>
-    <div id="dropzone" class="dropzone"><div class="upload-icon" aria-hidden="true">↑</div><strong>Drop files or folders here</strong><small>PDF, DOCX, text, Markdown, CSV, JSON, and code</small><div class="file-actions"><label class="button primary" for="file-input">Choose files</label><label class="button" for="folder-input">Choose folder</label><input id="file-input" class="sr-only" type="file" multiple accept=".pdf,.docx,.txt,.md,.markdown,.csv,.tsv,.json,.jsonl,.log,.html,.htm,.xml,.yaml,.yml,.rst,.py,.js,.mjs,.ts,.css,.sql,.java,.cpp,.c,.h,.hpp,.go,.rs,.sh"><input id="folder-input" class="sr-only" type="file" webkitdirectory multiple></div></div>
-    <p class="small-note">Up to 25 MB and 250 pages per PDF; scanned PDFs need OCR first. 60 files / 1,500 passages per session.</p>
-    <div id="ingest-status" role="status" class="status"></div><ul id="ingest-errors" class="errors"></ul>
+    <div id="dropzone" class="dropzone"><div class="upload-icon" aria-hidden="true">↑</div><strong>Drop files or folders here</strong><small>PDF, PNG, JPEG, WebP, BMP, DOCX, text, Markdown, CSV, JSON, and code</small><div class="file-actions"><label class="button primary" for="file-input">Choose files</label><label class="button" for="folder-input">Choose folder</label><input id="file-input" class="sr-only" type="file" multiple accept=".pdf,.png,.jpg,.jpeg,.webp,.bmp,.docx,.txt,.md,.markdown,.csv,.tsv,.json,.jsonl,.log,.html,.htm,.xml,.yaml,.yml,.rst,.py,.js,.mjs,.ts,.css,.sql,.java,.cpp,.c,.h,.hpp,.go,.rs,.sh"><input id="folder-input" class="sr-only" type="file" webkitdirectory multiple></div></div>
+    <p class="small-note">Up to 25 MB and 250 pages per PDF; image and scanned page OCR runs on your local computer. Handwriting recognition varies; verify quotes against the original. 60 files / 1,500 passages per session.</p>
+    <p><label><input id="ocr-all" type="checkbox"> Also OCR every PDF page (for mixed or handwritten annotations; slower)</label></p><div id="ingest-status" role="status" class="status"></div><ul id="ingest-errors" class="errors"></ul>
     <div class="source-tools"><strong id="source-summary">No sources yet</strong><div><button class="text-button" id="select-all">Select all</button><button class="text-button danger-text" id="clear-sources">Clear all</button></div></div>
     <div id="source-list" class="source-list"></div><p class="small-note">Uncheck a source to exclude it from the next query. Removing a file also removes its embeddings. Existing chat answers remain until you start a new conversation.</p>
   </dialog>

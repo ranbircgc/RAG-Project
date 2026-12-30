@@ -10,13 +10,13 @@ const norm = x => String(x).normalize('NFKC').replace(/\s+/g,' ').trim();
 export function makeChunks(pages, doc, {size=120, overlap=25}={}) {
   if (!Number.isInteger(size)||size<1||!Number.isInteger(overlap)||overlap<0||overlap>=size) throw Error('Invalid chunk size');
   const out=[];
-  for (const {text, page=null} of pages) {
+  for (const {text, page=null, ocr=false, confidence=null, engine=null, image=false} of pages) {
     const words=norm(text).match(/\S{1,120}/gu)||[];
     for(let start=0;start<words.length;) {
       let end=start, chars=0;
       while(end<words.length && end-start<size && chars+words[end].length+1<=1800){chars+=words[end].length+1;end++;}
       const passage=words.slice(start,end).join(' ');
-      if(passage) out.push({id:doc.id+':'+(out.length+1),docId:doc.id,name:doc.name,page,number:out.length+1,text:passage});
+      if(passage) out.push({id:doc.id+':'+(out.length+1),docId:doc.id,name:doc.name,page,number:out.length+1,text:passage,...(ocr?{ocr,confidence,engine,image}:{})});
       if(end>=words.length) break;
       start=Math.max(start+1,end-overlap);
     }

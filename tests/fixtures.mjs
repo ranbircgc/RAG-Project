@@ -8,3 +8,19 @@ export function pdfFixture(){
  output+='xref\n0 '+offsets.length+'\n0000000000 65535 f \n'+offsets.slice(1).map(i=>String(i).padStart(10,'0')+' 00000 n \n').join('')+'trailer\n<< /Size '+offsets.length+' /Root 1 0 R >>\nstartxref\n'+xref+'\n%%EOF\n';
  return Buffer.from(output);
 }
+
+export function scannedPdfFixture(jpeg, {native=false,width=1200,height=480}={}){
+ const nativeStream=native?'BT /F1 24 Tf 40 320 Td (Printed label) Tj ET\n':'';
+ const draw=nativeStream+'q 550 0 0 220 30 70 cm /Scan Do Q';
+ const objects=[
+ Buffer.from('<< /Type /Catalog /Pages 2 0 R >>'),
+ Buffer.from('<< /Type /Pages /Kids [3 0 R] /Count 1 >>'),
+ Buffer.from('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 400] /Resources << /XObject << /Scan 5 0 R >> /Font << /F1 6 0 R >> >> /Contents 4 0 R >>'),
+ Buffer.from('<< /Length '+Buffer.byteLength(draw)+' >>\nstream\n'+draw+'\nendstream'),
+ Buffer.concat([Buffer.from('<< /Type /XObject /Subtype /Image /Width '+width+' /Height '+height+' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length '+jpeg.length+' >>\nstream\n'),jpeg,Buffer.from('\nendstream')]),
+ Buffer.from('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>')];
+ let out=[Buffer.from('%PDF-1.4\n')],offsets=[0],length=out[0].length;
+ for(const [i,obj] of objects.entries()){offsets.push(length);const chunk=Buffer.concat([Buffer.from((i+1)+' 0 obj\n'),obj,Buffer.from('\nendobj\n')]);out.push(chunk);length+=chunk.length;}
+ out.push(Buffer.from('xref\n0 '+offsets.length+'\n0000000000 65535 f \n'+offsets.slice(1).map(i=>String(i).padStart(10,'0')+' 00000 n \n').join('')+'trailer\n<< /Size '+offsets.length+' /Root 1 0 R >>\nstartxref\n'+length+'\n%%EOF\n'));
+ return Buffer.concat(out);
+}

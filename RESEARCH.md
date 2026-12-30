@@ -41,7 +41,15 @@ Mac M3 / Chrome / Ollama 0.32.8 smoke test verified the official [all-minilm:22m
 ## Next work, by value
 
 1. Real corpus evaluation with labeled source-page relevancy and claim-level faithfulness checks; calibrate dense threshold per embedding model.
-2. Optional persistent local index with explicit privacy controls, advanced parser and OCR for scanned PDF/table content.
+2. Optional persistent local index with explicit privacy controls, advanced table and layout parsing. OCR for scans and image documents is implemented in 2.1.
 3. Optional local reranking with benchmarked benefit; evaluate tradeoffs against model latency and memory.
 4. True entity graph, entity resolution and community summaries only when corpus-scale benchmarks show improvement; do not relabel simple keyword links as full GraphRAG.
 5. Multi-user authentication, tenant isolation, rate limits and monitoring if deploying beyond loopback. Not required for current personal use.
+
+
+## 2.1: local optical character recognition
+
+- [Apple Vision](https://developer.apple.com/documentation/vision/recognizing-text-in-images) provides on-device text detection and per-line recognition confidence, with no external model download or API key; use the accurate recognition mode for the Mac. The native helper is compiled once per server process and receives the raster only via stdin.
+- [Tesseract.js documentation](https://github.com/naptha/tesseract.js/blob/master/docs/faq.md) explains the PDF rendering requirement and handwriting limitations shared with its Tesseract engine. We use installed native Tesseract as a cross-platform English print fallback instead of shipping a remote CDN or presenting handwriting as universally accurate.
+- PDF.js remains the text-layer parser; automatic OCR of image-only pages and optional OCR of all mixed pages preserve page provenance. The UI flags OCR confidence and missing/failed pages. Checked source quotations authenticate the extracted text only, not the original image; always verify the original image in important cases.
+- Same-origin-only security still applies to the OCR route; request body, decoded dimensions, concurrency, time and output sizes are bounded. No arbitrary OCR commands, paths, model downloads, external hosts or cloud image uploads are accepted.

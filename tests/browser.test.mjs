@@ -2,7 +2,7 @@ import test,{before,after} from 'node:test';import assert from 'node:assert/stri
 import {createServer} from 'node:http';import {readFileSync} from 'node:fs';
 import {chromium} from 'playwright-core';
 import {createRagServer} from '../server.mjs';
-import {docx,pdfFixture} from './fixtures.mjs';
+import {docx,pdfFixture,scannedPdfFixture} from './fixtures.mjs';
 const local={name:'qwen3:8b',digest:'a'.repeat(64),size:4_000_000_000};
 const cloud={name:'gpt-oss:120b-cloud',digest:'b'.repeat(64),size:1024,remote_host:'https://ollama.com'};
 const embed={name:'nomic-embed-text:latest',digest:'c'.repeat(64),size:200_000_000};
@@ -158,3 +158,23 @@ test('optional linked evidence appears with inspectable cross-document rationale
   finish(env);
  }finally{await page.close();}
 });
+
+test('OCR image and scanned PDF produce searchable evidence with OCR provenance',async()=>{
+ const calls=[];const isolated=createRagServer({upstream:await listenAlias(),ocr:async()=>{calls.push(true);return {text:'Neptune inspection requires 27 hours.',confidence:.93,engine:'Test OCR'};}}),url=await listen(isolated),page=await browser.newPage();
+ try{
+  await page.goto(url);await page.waitForFunction(()=>!document.querySelector('#send').disabled);
+  const img=await page.evaluate(()=>{const c=document.createElement('canvas');c.width=1200;c.height=480;const x=c.getContext('2d');x.fillStyle='white';x.fillRect(0,0,c.width,c.height);x.fillStyle='black';x.font='50px sans-serif';x.fillText('Neptune inspection requires 27 hours.',40,100);return {png:c.toDataURL('image/png').split(',')[1],jpeg:c.toDataURL('image/jpeg').split(',')[1]};});
+  await page.locator('#hero-upload').click();
+  await page.locator('#file-input').setInputFiles([{name:'scan.png',mimeType:'image/png',buffer:Buffer.from(img.png,'base64')},{name:'scan.pdf',mimeType:'application/pdf',buffer:scannedPdfFixture(Buffer.from(img.jpeg,'base64'))}]);
+  await page.waitForFunction(()=>document.querySelector('#ingest-status').textContent.includes('2 added'));
+  assert.equal(calls.length,2);assert.match(await page.locator('#source-list').innerText(),/OCR 1/);
+  await page.getByRole('checkbox',{name:'Include scan.png'}).uncheck();
+  await page.locator('#library-panel [data-close]').click();await selectExtractive(page);
+  await ask(page,'Neptune inspection');await awaitAnswer(page,'EXTRACTIVE EVIDENCE');
+  assert.match(await page.locator('.citation-row').innerText(),/scan.pdf · p. 1 · OCR/);
+  await page.locator('.citation-row button').first().click();
+  assert.match(await page.locator('#citation-location').innerText(),/PDF page 1.*OCR Test OCR 93%/);
+  assert.match(await page.locator('#citation-text').innerText(),/27 hours/);
+ }finally{await page.close();await close(isolated);}
+});
+function listenAlias(){return Promise.resolve('http://127.0.0.1:'+mock.address().port);}

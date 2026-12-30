@@ -20,7 +20,35 @@ export function checkDocxArchive(buffer) {
   }
   if(offset!==start+size)throw Error('Invalid DOCX archive directory');
 }
-export async function extractFile(file) {
+const imageExt=new Set(['png','jpg','jpeg','webp','bmp']);
+const maxPixels=8_000_000;
+function boundedScale(width,height,preferred=1){
+  return Math.min(preferred,Math.sqrt(maxPixels/(width*height)),6000/width,6000/height);
+}
+function canvasFor(width,height,scale=1){
+  const c=document.createElement('canvas');c.width=Math.max(1,Math.floor(width*scale));c.height=Math.max(1,Math.floor(height*scale));
+  return c;
+}
+async function ocrCanvas(canvas){
+  const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
+  if(!blob)throw Error('Could not prepare image for OCR');
+  const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort(),125_000);
+  try{
+    const response=await fetch('/api/ocr',{method:'POST',headers:{'Content-Type':'image/png','X-RAG-Request':'1'},body:blob,signal:ctl.signal,cache:'no-store'});
+    const result=await response.json().catch(()=>({}));
+    if(!response.ok)throw Error(result.error||'Local OCR failed');
+    if(typeof result.text!=='string')throw Error('Invalid OCR response');
+    return {text:result.text,ocr:true,confidence:result.confidence??null,engine:result.engine};
+  }finally{clearTimeout(timer);canvas.width=canvas.height=1;}
+}
+function mergeText(native,recognized){
+  if(!native.trim())return recognized;
+  const norm=x=>x.normalize('NFKC').toLowerCase().replace(/\s+/g,' ').trim();
+  const base=norm(native);
+  const extra=recognized.split(/\r?\n/).filter(line=>norm(line)&&!base.includes(norm(line)));
+  return extra.length?native+'\n'+extra.join('\n'):native;
+}
+export async function extractFile(file,{ocrAll=false,onProgress=()=>{}}={}) {
   if(file.size>LIMITS.fileBytes)throw Error('File exceeds 25 MB limit');
   const ext=file.name.split('.').pop().toLowerCase();
   let pages=[];
@@ -39,11 +67,35 @@ export async function extractFile(file) {
       for(let page=1;page<=pdf.numPages;page++){
         const p=await pdf.getPage(page),content=await p.getTextContent();
         const text=content.items.map(x=>x.str||'').join(' ');
-        if((chars+=text.length)>LIMITS.textChars)throw Error('Extracted text too large');
-        pages.push({page,text});p.cleanup();
+        let extracted={page,text};
+        if(ocrAll||!text.trim()){
+          onProgress('OCR page '+page+' / '+pdf.numPages+'…');
+          const base=p.getViewport({scale:1});
+          const scale=boundedScale(base.width,base.height,2.5);
+          const viewport=p.getViewport({scale});
+          const canvas=canvasFor(viewport.width,viewport.height);
+          try{
+            await p.render({canvas,canvasContext:canvas.getContext('2d'),viewport}).promise;
+            const result=await ocrCanvas(canvas);
+            extracted={page,...result,text:mergeText(text,result.text),ocrWarning:!result.text.trim()?'No text recognized':Number.isFinite(result.confidence)&&result.confidence<.65?'Low OCR confidence; verify against original':null};
+          }catch(e){
+            extracted={page,text,ocrWarning:'OCR unavailable for page '+page+': '+e.message};
+          }finally{canvas.width=canvas.height=1;}
+        }
+        if((chars+=extracted.text.length)>LIMITS.textChars)throw Error('Extracted text too large');
+        pages.push(extracted);p.cleanup();
       }
     }finally{await loading.destroy().catch(()=>{});}
-    if(!pages.some(p=>p.text.trim()))throw Error('No extractable PDF text. Scans require OCR before uploading.');
+    if(!pages.some(p=>p.text.trim()))throw Error(pages.find(p=>p.ocrWarning?.startsWith('OCR unavailable'))?.ocrWarning||'No readable text found by OCR; try a clearer scan.');
+  } else if(imageExt.has(ext)){
+    onProgress('Recognizing image text locally…');
+    let bitmap;
+    try{
+      bitmap=await createImageBitmap(file);
+      const canvas=canvasFor(bitmap.width,bitmap.height,boundedScale(bitmap.width,bitmap.height));
+      const ctx=canvas.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(bitmap,0,0,canvas.width,canvas.height);
+      const result=await ocrCanvas(canvas);pages=[{page:null,image:true,...result,ocrWarning:Number.isFinite(result.confidence)&&result.confidence<.65?'Low OCR confidence; verify against original':null}];
+    }finally{bitmap?.close();}
   } else if(ext==='docx'){
     mammothPromise??=new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='/vendor/mammoth.js';s.onload=()=>window.mammoth?resolve(window.mammoth):reject(Error('DOCX reader unavailable'));s.onerror=()=>reject(Error('DOCX reader unavailable'));document.head.append(s);}).catch(e=>{mammothPromise=null;throw e;});
     const m=await mammothPromise;
@@ -55,7 +107,7 @@ export async function extractFile(file) {
     if(ext==='html'||ext==='htm')text=text.replace(/<(script|style|template)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,' ').replace(/<!--[^]*?-->/g,' ').replace(/<[^>]*>/g,' ');
     if(text.includes('\u0000'))throw Error('Binary content cannot be indexed as text');
     pages=[{page:null,text}];
-  } else throw Error('Unsupported file type (try PDF, DOCX, TXT, Markdown, CSV or code)');
+  } else throw Error('Unsupported file type (try PDF, PNG, JPEG, WebP, BMP, DOCX, TXT, Markdown, CSV or code)');
   if(!pages.some(p=>p.text.trim()))throw Error('No readable text found');
   if(pages.reduce((s,p)=>s+p.text.length,0)>LIMITS.textChars)throw Error('Extracted text too large; split the file');
   return pages;

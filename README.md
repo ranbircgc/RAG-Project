@@ -1,6 +1,6 @@
-# RAG Studio 2.0
+# RAG Studio 2.1
 
-A local-first, inspectable Retrieval-Augmented Generation workspace, built for small research libraries. Ask questions of your PDFs, Word documents, text, notes and source code. No account, external service, API key or LLM is required for keyword retrieval.
+A local-first, inspectable Retrieval-Augmented Generation workspace, built for small research libraries. Ask questions of your PDFs, images, Word documents, handwritten notes, text and source code. No account, external service, API key or LLM is required for keyword retrieval.
 
 ## Quick start
 
@@ -14,6 +14,14 @@ npm start
 ```
 
 Open **http://127.0.0.1:3000**. Do not open `index.html` directly. Use the **Knowledge library** to upload files or folders, and select the relevant sources. Ask a question or request a sampled overview. Click a citation to inspect its verbatim source passage and PDF page number; open **Diagnostics** to see the retrieval route, scores, timings and answer status. The browser also exports a JSON conversation/evidence report explicitly on request.
+
+### Local OCR for scans, images and handwritten notes
+
+Upload PNG, JPG/JPEG, WebP or BMP images, image-only scanned PDFs, or ordinary PDFs. RAG Studio first reads the embedded text layer; pages with no visible text are rendered locally and recognized automatically. Enable **Also OCR every PDF page** before uploading mixed PDFs (for instance, printed forms with handwritten annotations); remove and re-add an already indexed file to change that option. The library reports page OCR progress, warnings and estimated recognition confidence, and citations identify the OCR engine and original page. The app never invents text to fill gaps in OCR. Verify handwriting, numeric values, tables and low-confidence text against the original.
+
+- macOS: uses [Apple Vision text recognition](https://developer.apple.com/documentation/vision/vnrecognizetextrequest) locally, including clear handwritten text. Install Xcode Command Line Tools once if needed (xcode-select --install); the small native helper is compiled into an OS temporary directory, and image bytes are streamed in memory. No paid service or Ollama is required.
+- Linux / Windows: optional Tesseract CLI on PATH with English language data. This fallback is designed primarily for printed text and is not reliable for handwriting. Native PDFs and other supported document formats still work without either OCR engine.
+- OCR uploads only a rasterized page or image to the loopback server on the same device; no images are sent to cloud models. Optional cloud text generation still requires per-question approval. OCR does not support arbitrary diagrams, math notation or document-layout understanding.
 
 ### Optional local AI
 
@@ -35,8 +43,8 @@ If your existing Ollama account has a cloud model installed/listed, that model r
 ## Architecture
 
 ```
-Local files (browser only)
-   └─ PDF / DOCX / text readers → page-aware bounded chunks
+Local files (on-device)
+   └─ PDF / image OCR / DOCX / text readers → page-aware bounded chunks
                                   ├─ BM25 sparse search
                                   ├─ optional Ollama embeddings → cosine → RRF
                                   └─ optional rare-term evidence links
@@ -57,9 +65,9 @@ Local files (browser only)
 
 ## Privacy and limitations
 
-Documents and indexes are kept in browser memory and disappear on refresh/close. Removing a source removes its indexed passages and cached embeddings; previous chat answers and exported copies are separate. **Clear all** clears the library; **New conversation** clears the chat. No telemetry, analytics service, database or external font/CDN is used. When Ollama is selected, the app sends relevant source text to its loopback API; a cloud model is visibly marked and requires specific approval. Exports contain source data, so only share them intentionally.
+Documents and indexes are kept in browser memory and disappear on refresh/close. OCR sends a bounded rasterized image to the local server, which passes it by stdin to a local recognition process without storing the document on disk. Removing a source removes its indexed passages and cached embeddings; previous chat answers and exported copies are separate. **Clear all** clears the library; **New conversation** clears the chat. No telemetry, analytics service, database or external font/CDN is used. When Ollama is selected, the app sends relevant source text to its loopback API; a cloud model is visibly marked and requires specific approval. Exports contain source data, so only share them intentionally.
 
-Limit: 25 MB per file, 250 PDF pages, 60 sources, 1,500 passages, 500 selected passages for semantic embedding; a maximum 11,000 characters of evidence (approximately bounded, not exact tokenizer counts). PDF scans/images need separate OCR, and complex layout/tables may lose structure. DOCX archives receive a bounded directory preflight, but parsing untrusted documents remains a risk. Don't expose the unauthenticated local server on a public network. Local/cloud model classification uses Ollama-reported names and metadata; configure Ollama's local-only mode if network isolation is essential. Prompt injection remains possible even with untrusted-data instructions and output checks; the app grants no tools or actions. The dense score cutoff is a heuristic, not a confidence probability. The optional graph links shared terms, not confirmed relationships. For large enterprise libraries consider persistent vector indexes and multi-user authorization rather than exposing this single-user app.
+Limit: 25 MB per file, 250 PDF pages, 60 sources, 1,500 passages, 500 selected passages for semantic embedding; a maximum 11,000 characters of evidence (approximately bounded, not exact tokenizer counts). OCR input is scaled to at most 8 megapixels (6,000 pixels per dimension) and 24 MB per page; unrecognized or failed pages are flagged, and files with no readable text are rejected. Complex layout/tables and handwriting may lose structure or contain transcription errors. DOCX archives receive a bounded directory preflight, but parsing untrusted documents remains a risk. Don't expose the unauthenticated local server on a public network. Local/cloud model classification uses Ollama-reported names and metadata; configure Ollama's local-only mode if network isolation is essential. Prompt injection remains possible even with untrusted-data instructions and output checks; the app grants no tools or actions. The dense score cutoff is a heuristic, not a confidence probability. The optional graph links shared terms, not confirmed relationships. For large enterprise libraries consider persistent vector indexes and multi-user authorization rather than exposing this single-user app.
 
 ## Verification
 
@@ -71,7 +79,7 @@ npx playwright-core install chromium --only-shell
 npm run test:browser
 ```
 
-Set `CHROMIUM_EXECUTABLE` to an installed Chromium-compatible binary if preferred. The default automated tests use synthetic documents and mocked Ollama HTTP responses; no paid requests or user documents are used.
+Set `CHROMIUM_EXECUTABLE` to an installed Chromium-compatible binary if preferred. The default automated tests use synthetic documents and mocked Ollama HTTP responses; no paid requests or user documents are used. Optional live native OCR test on a machine with a supported engine: npm run test:ocr (uses synthetic printed images, handwriting-style script, hand-lettered strokes, and scanned/mixed PDF fixtures; the handwriting cases require Apple Vision accuracy).
 
 Optional real-model verification (local Ollama must already be running, with the named models installed):
 
